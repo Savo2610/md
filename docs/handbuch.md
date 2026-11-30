@@ -15,6 +15,11 @@ Ein Cloudflare Worker, ein Durable Object pro Dokument, Bilder in R2.
   für ein einzelnes Dokument und werden im Browser gespeichert: wer es angelegt
   hat, wer den Bearbeiten-Link öffnet (startet direkt im Bearbeiten-Modus), oder
   wer im Dokument den 2FA-Code eingibt (⋯ → Mit Code freischalten).
+- Code statt Link: Wer bearbeiten darf, holt unter Teilen → „Per Code“ einen
+  6-stelligen Code. Er gilt nur für dieses Dokument, 15 Minuten ab dem letzten
+  Abruf (`SHARE_FOR` in `src/worker/doc.ts`), beliebig oft, und wird wie der
+  2FA-Code unter ⋯ → Mit Code freischalten eingegeben. Er gibt nur das
+  Bearbeitungsrecht, nicht das Löschen; Fehlversuche zählen zur selben Sperre.
 - Adresse nachträglich ändern: Teilen → Stift neben dem Leselink. Bilder und Bearbeiten-Links
   bleiben gültig. War die alte Adresse zufällig erzeugt, leitet sie weiter;
   selbst gewählte Namen werden wieder frei (keine Alias-Ketten).

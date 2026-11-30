@@ -589,9 +589,47 @@ function startDoc(boot: Boot, host?: HTMLElement): DocSession {
       }
       line.append(copy);
       body.append(row);
+      if (label === 'Zum Bearbeiten') body.append(codeRow(() => pendingHint?.remove()));
     });
     if (!exists) body.append(pendingHint = el('p', { class: 'hint' }, isBoard ? 'Das Board wird angelegt, sobald du etwas daraufsetzt oder den Bearbeiten-Link holst.' : isPack ? 'Die Packliste wird angelegt, sobald du etwas einträgst oder den Bearbeiten-Link holst.' : 'Das Dokument wird angelegt, sobald du etwas schreibst oder den Bearbeiten-Link holst.'));
     dialog('Teilen', body);
+  }
+
+  /** 6-stelliger Code zum Freischalten (⋯ → Mit Code freischalten), statt den Link zu schicken. */
+  function codeRow(created: () => void): HTMLElement {
+    const input = el('input', { type: 'text', readonly: '', class: 'share-code', placeholder: '––––––', 'aria-label': 'Code zum Bearbeiten' }) as HTMLInputElement;
+    const hint = el('p', { class: 'hint' }, 'Eingeben unter ⋯ → Mit Code freischalten. Gilt 15 Minuten.');
+    const fetchCode = async (): Promise<string> => {
+      if (!editKey && !(await create())) throw new Error('nicht angelegt');
+      const res = await fetch(`/api/docs/${encodeURIComponent(id)}/code`, { method: 'POST', headers: { 'x-edit-key': editKey || '', ...adminHeaders() } });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.code) throw new Error(data.error || 'Kein Code.');
+      input.value = data.code;
+      const until = new Date(data.expires).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+      hint.textContent = `Gilt bis ${until} Uhr. Eingeben unter ⋯ → Mit Code freischalten.`;
+      created();
+      return data.code;
+    };
+    const btn = button('Erzeugen', 'Code erzeugen', async () => {
+      if (input.value) {
+        const done = await navigator.clipboard.writeText(input.value).then(() => true, () => false);
+        if (!done) { input.select(); return; }
+        btn.textContent = 'Kopiert';
+        setTimeout(() => (btn.textContent = 'Kopieren'), 1500);
+        return;
+      }
+      btn.disabled = true;
+      try {
+        await fetchCode();
+        btn.textContent = 'Kopieren';
+        btn.title = 'In die Zwischenablage';
+      } catch (e) {
+        toast(e instanceof Error && e.message !== 'nicht angelegt' ? e.message : 'Code konnte nicht erzeugt werden.');
+      }
+      btn.disabled = false;
+    }, 't boxed');
+    input.addEventListener('focus', () => input.select());
+    return el('div', { class: 'field-row' }, el('label', {}, 'Per Code'), el('div', { class: 'field-line' }, input, btn), hint);
   }
 
   /**

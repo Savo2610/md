@@ -193,6 +193,14 @@ async function docs(req: Request, env: Env, url: URL, parts: string[]): Promise<
     return json(await linkPreview(url.searchParams.get('url') || ''));
   }
 
+  // Code zum Freischalten für andere: nur wer selbst bearbeiten darf.
+  if (action === 'code' && method === 'POST') {
+    if (!(await canEdit(req, env, id))) return fail(401, 'Keine Berechtigung.');
+    const share = await stub.shareCode();
+    if (!share) return fail(404, 'Dokument nicht gefunden.');
+    return json(share);
+  }
+
   if (action === 'pin' && method === 'POST') {
     if (!(await isAdmin(req, env))) return fail(401, 'Nicht freigeschaltet.');
     const body = await readJson<{ pinned: boolean }>(req);
@@ -268,7 +276,9 @@ async function me(req: Request, env: Env, parts: string[], ctx: ExecutionContext
 
 /**
  * POST /api/unlock { code, doc? }: mit Dokument nur dessen Schlüssel, ohne
- * Dokument ein Admin-Token für /admin.
+ * Dokument ein Admin-Token für /admin. Im Dokument gilt auch dessen Code zum
+ * Freischalten (aus „Teilen“); der gibt nur das Bearbeitungsrecht, nicht das
+ * Löschen.
  */
 async function unlock(req: Request, env: Env): Promise<Response> {
   const body = await readJson<{ code: string; doc: string }>(req);
@@ -276,33 +286,39 @@ async function unlock(req: Request, env: Env): Promise<Response> {
   // Angemeldet mit dem Admin-Google-Konto: ein Dokument ohne Code freischalten.
   if (doc && !body.code && isAdminUser(await currentUser(req, env), env)) {
     if (!sameOrigin(req)) return fail(403, 'Fremde Herkunft.');
-    return unlockDoc(req, env, doc);
+    return unlockDoc(req, env, doc, true);
   }
-  if (!env.TOTP_SECRET || !env.SESSION_SECRET) return fail(503, '2FA ist auf dem Server nicht eingerichtet.');
+  const twoFa = !!env.TOTP_SECRET && !!env.SESSION_SECRET;
+  if (!doc && !twoFa) return fail(503, '2FA ist auf dem Server nicht eingerichtet.');
   const reg = registry(env);
   const who = ip(req);
   if (!(await reg.unlockAllowed(who))) return fail(429, 'Zu viele Fehlversuche. Bitte in einer Stunde erneut probieren.');
-  const match = await verifyTotp(env.TOTP_SECRET, body.code);
+  const docId = doc ? normalizeId(doc) : null;
+  if (docId && (await docStub(env, docId).checkShareCode(body.code))) return unlockDoc(req, env, docId, false);
+  const match = twoFa ? await verifyTotp(env.TOTP_SECRET!, body.code) : null;
   if (!match) {
     await reg.recordFail(who);
     return fail(401, 'Code stimmt nicht.');
   }
   if (!(await reg.useCode(match.counter))) return fail(401, 'Dieser Code wurde schon benutzt. Bitte den nächsten abwarten.');
 
-  if (doc) return unlockDoc(req, env, doc);
-  const token = await signToken(env.SESSION_SECRET, ADMIN_TTL);
+  if (doc) return unlockDoc(req, env, doc, true);
+  const token = await signToken(env.SESSION_SECRET!, ADMIN_TTL);
   return json({ token, expiresIn: ADMIN_TTL });
 }
 
-/** Bearbeitungs- und Besitzer-Schlüssel eines Dokuments (nach geprüftem Code bzw. Admin). */
-async function unlockDoc(req: Request, env: Env, raw: string): Promise<Response> {
+/**
+ * Bearbeitungsschlüssel eines Dokuments (nach geprüftem Code bzw. Admin), mit
+ * `owner` auch der Besitzer-Schlüssel zum Löschen.
+ */
+async function unlockDoc(req: Request, env: Env, raw: string, owner: boolean): Promise<Response> {
   const id = normalizeId(raw);
   if (!id) return fail(400, 'Ungültige ID.');
   const stub = docStub(env, id);
   const editKey = await stub.getEditKey();
   if (!editKey) return fail(404, 'Dokument nicht gefunden.');
-  // Wer freischalten darf, darf das Dokument auch löschen (gilt so auch für alte Dokumente).
-  const ownerKey = await stub.ensureOwnerKey();
+  // Wer mit 2FA freischalten darf, darf das Dokument auch löschen (gilt so auch für alte Dokumente).
+  const ownerKey = owner ? await stub.ensureOwnerKey() : null;
   const user = await currentUser(req, env);
   if (user) await accountStub(env, user.sub).upsert([{ id, editKey, ownerKey, opened: Date.now() }]);
   return json({ editKey, ownerKey });
