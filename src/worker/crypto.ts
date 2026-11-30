@@ -15,6 +15,18 @@ export function b64urlDecode(str: string): Uint8Array {
   return Uint8Array.from(bin, c => c.charCodeAt(0));
 }
 
+/** Zufällige Ziffernfolge (gleichverteilt), z. B. für Codes zum Freischalten. */
+export function randomDigits(length: number): string {
+  const out: string[] = [];
+  // 250 = 25 · 10: Werte darüber verwerfen, sonst wären kleine Ziffern häufiger.
+  while (out.length < length) {
+    for (const b of crypto.getRandomValues(new Uint8Array(length * 2))) {
+      if (b < 250 && out.length < length) out.push(String(b % 10));
+    }
+  }
+  return out.join('');
+}
+
 /**
  * Zufällige ID aus Kleinbuchstaben und Ziffern. 10 Zeichen = 36^10 ≈ 3,7 · 10^15
  * Möglichkeiten (≈ 52 Bit). Selbst bei 10.000 Dokumenten und 1000 Versuchen pro

@@ -33,12 +33,14 @@
 //   POST   /api/docs/<id>/restore    aus dem Papierkorb holen (X-Owner-Key oder Admin)
 //   POST   /api/docs/<id>/create     Browser legt Dokument an (Turnstile; { kind: 'board' | 'pack' })
 //   POST   /api/docs/<id>/images     Bild hochladen (X-Edit-Key)
+//   POST   /api/docs/<id>/code       6-stelliger Code zum Freischalten für andere (X-Edit-Key),
+//                                    15 Minuten gültig, jeder Abruf verlängert
 //   POST   /api/docs/<id>/pin        behalten ja/nein (Admin)
 //   POST   /api/docs/<id>/rename     neue Adresse (X-Edit-Key); die alte leitet weiter
 //   GET    /api/docs/<id>/title?url= Titel bzw. Bild für eingefügte Links (X-Edit-Key)
 //   GET    /api/docs/<id>/ws         WebSocket fürs gemeinsame Bearbeiten
 //   GET    /api/fx                   Wechselkurse fürs Rechnen im Text (EZB, pro 1 EUR)
-//   POST   /api/unlock               2FA-Code → Bearbeitungsschlüssel für ein Dokument,
+//   POST   /api/unlock               2FA-Code oder Code des Dokuments → Bearbeitungsschlüssel,
 //                                    oder (ohne Dokument) Admin-Token für /admin
 //   GET    /api/admin/docs           Übersicht (Admin)
 //   POST   /api/admin/memos          Memos fürs Admin-Konto vorbereiten ({ memos: [{ text, created }] }),

@@ -176,6 +176,25 @@ r = await fetch(`${BASE}/api/admin/docs`, { headers: { authorization: `Bearer ${
 d = await j(r);
 ok(r.ok && d.docs.some(x => x.id === id && !x.pinned), 'Admin-Übersicht listet das Dokument (nicht automatisch behalten)');
 
+// ── Code zum Freischalten (aus „Teilen“) ───────────────────────────────────
+r = await fetch(`${BASE}/api/docs/${id}/code`, { method: 'POST' });
+ok(r.status === 401, 'Code ohne Bearbeitungsrecht → 401');
+r = await fetch(`${BASE}/api/docs/${id}/code`, { method: 'POST', headers: { 'x-edit-key': editKey } });
+d = await j(r);
+ok(r.ok && /^\d{6}$/.test(d.code) && d.expires > Date.now() + 14 * 60_000, 'Code mit X-Edit-Key → 6 Ziffern, 15 Minuten gültig');
+const shareCode = d.code;
+d = await j(await fetch(`${BASE}/api/docs/${id}/code`, { method: 'POST', headers: { 'x-edit-key': editKey } }));
+ok(d.code === shareCode, 'Erneuter Abruf → derselbe Code');
+for (const round of [1, 2]) {
+  r = await fetch(`${BASE}/api/unlock`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code: shareCode, doc: id }) });
+  d = await j(r);
+  ok(r.ok && d.editKey === editKey && !d.ownerKey && !d.token, `Code im Dokument → Bearbeitungsschlüssel, kein Löschrecht (${round}. Mal)`);
+}
+if (!LIVE) {
+  r = await fetch(`${BASE}/api/unlock`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code: shareCode, doc: anon.id }) });
+  ok(r.status === 401 || r.status === 429, 'Code gilt nicht für andere Dokumente');
+}
+
 // ── Umbenennen ──────────────────────────────────────────────────────────────
 const id2 = `${id}-neu`;
 r = await fetch(`${BASE}/api/docs/${id}/rename`, { method: 'POST', headers: { 'x-edit-key': 'falsch', 'content-type': 'application/json' }, body: JSON.stringify({ to: id2 }) });

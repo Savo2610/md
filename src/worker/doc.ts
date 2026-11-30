@@ -5,7 +5,8 @@
 //            pinned, imageBytes, markdown (letzter Stand als Text), title,
 //            flushedSeq, trashed (Zeitpunkt, wenn im Papierkorb),
 //            kind ('board' für Whiteboards, 'pack' für Packlisten, sonst leer: Markdown),
-//            agent ('1': von einem Agenten ohne API-Schlüssel angelegt)
+//            agent ('1': von einem Agenten ohne API-Schlüssel angelegt),
+//            shareCode, shareUntil (6-stelliger Code zum Freischalten, gültig bis)
 //
 // Whiteboards (src/shared/board.ts) und Packlisten (src/shared/pack.ts)
 // liegen im selben Objekt, nur mit anderen Yjs-Typen. Der Schnappschuss
@@ -34,7 +35,7 @@ import * as syncProtocol from 'y-protocols/sync';
 import { titleOf } from '../shared/render';
 import { boardMarkdown, MAX_ITEMS } from '../shared/board';
 import { packMarkdown, MAX_PACK_ITEMS } from '../shared/pack';
-import { isRandomId, randomToken, timingSafeEqual } from './crypto';
+import { isRandomId, randomDigits, randomToken, timingSafeEqual } from './crypto';
 import { registry, type Env } from './env';
 
 export const MSG_SYNC = 0;
@@ -54,6 +55,8 @@ const COMPACT_AFTER = 200;
 export const MAX_CHARS = 1_000_000;
 const MAX_MESSAGE = 4 * 1024 * 1024;
 export const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
+/** So lange gilt ein Code zum Freischalten nach dem letzten Abruf. */
+export const SHARE_FOR = 15 * 60_000;
 
 interface Attachment {
   edit: boolean;
@@ -287,6 +290,27 @@ export class Doc extends DurableObject<Env> {
   /** Nur nach geprüfter 2FA aufrufen. Schaltet genau dieses Dokument frei. */
   getEditKey(): string | null {
     return this.live() ? this.get('editKey') : null;
+  }
+
+  /**
+   * Code zum Freischalten für andere (nur mit Bearbeitungsrecht abrufen).
+   * Ein Code pro Dokument, mehrfach nutzbar; jeder Abruf verlängert ihn, so
+   * bekommen alle, die gerade teilen, denselben.
+   */
+  shareCode(): { code: string; expires: number } | null {
+    if (!this.live()) return null;
+    let code = this.get('shareCode');
+    if (!code || this.num('shareUntil') < Date.now()) code = randomDigits(6);
+    const expires = Date.now() + SHARE_FOR;
+    this.set('shareCode', code);
+    this.set('shareUntil', expires);
+    return { code, expires };
+  }
+
+  checkShareCode(code: unknown): boolean {
+    if (typeof code !== 'string' || !/^\d{6}$/.test(code) || !this.live()) return false;
+    const own = this.get('shareCode');
+    return !!own && this.num('shareUntil') > Date.now() && timingSafeEqual(code, own);
   }
 
   async setPinned(pinned: boolean) {
