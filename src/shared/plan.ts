@@ -10,6 +10,7 @@
 //                        options Y.Map<id, Y.Map> label, at
 //   signups  Y.Map<id, Signup>      wer sich für welche Aufgabe eingetragen hat
 //   votes    Y.Map<block|pid, Vote> Antworten auf Umfragen, eine pro Person
+//   comments Y.Map<id, PlanComment> Kommentare zu Schichten und Umfragen
 //
 // Wer den Plan bearbeiten darf, ändert `meta` und `blocks` direkt über Yjs
 // (jedes Feld eine eigene Y.Map-Zelle, darum stören sich mehrere Planer
@@ -32,6 +33,8 @@ export const MAX_NAME = 60;
 const MAX_TITLE = 120;
 const MAX_NOTE = 2000;
 const MAX_INFO = 8000;
+export const MAX_COMMENT = 500;
+const MAX_COMMENTS = 3000;
 
 /** group: Ansicht nach Zeit (Tage, Schichten) oder nach Aufgabe (Grill mit seinen Zeiten, dann Theke …). */
 export interface PlanMeta { title: string; info: string; place: string; closed: boolean; group: 'time' | 'task' }
@@ -47,6 +50,7 @@ export interface Signup { id: string; block: string; task: string; name: string;
 export type Pick = 1 | 2;
 /** `by`: wer für jemand anderen abgestimmt hat (pid); darf diese Antwort ändern. */
 export interface Vote { block: string; pid: string; name: string; at: number; picks: Record<string, Pick>; by?: string }
+export interface PlanComment { id: string; block: string; name: string; text: string; pid: string; at: number }
 
 // ── Werte prüfen ────────────────────────────────────────────────────────────
 
@@ -148,7 +152,19 @@ export function taskGroups(doc: Y.Doc): TaskGroup[] {
       groups.set(key, g);
     }
   }
-  return [...groups.values()].sort((a, b) => a.at - b.at);
+  // Reihenfolge, die Planer festgelegt haben (meta.groupOrder), sonst wie angelegt.
+  const order = groupOrder(doc);
+  const pos = (k: string) => { const i = order.indexOf(k); return i < 0 ? Infinity : i; };
+  return [...groups.values()].sort((a, b) => pos(a.key) - pos(b.key) || a.at - b.at);
+}
+
+const groupOrder = (doc: Y.Doc): string[] => {
+  const v = doc.getMap<unknown>('meta').get('groupOrder');
+  return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+};
+
+export function commentsOf(doc: Y.Doc, block: string): PlanComment[] {
+  return [...doc.getMap<PlanComment>('comments').values()].filter(c => c && c.block === block).sort((a, b) => a.at - b.at);
 }
 export const planPolls = (doc: Y.Doc) => planBlocks(doc).filter((b): b is PlanPoll => b.type === 'poll');
 
@@ -311,6 +327,52 @@ export function removeBlock(doc: Y.Doc, id: string): boolean {
   for (const [k, s] of [...signups.entries()]) if (s?.block === id) signups.delete(k);
   const votes = doc.getMap<Vote>('votes');
   for (const [k, v] of [...votes.entries()]) if (v?.block === id) votes.delete(k);
+  const comments = doc.getMap<PlanComment>('comments');
+  for (const [k, c] of [...comments.entries()]) if (c?.block === id) comments.delete(k);
+  return true;
+}
+
+// ── Reihenfolge (Planer) ────────────────────────────────────────────────────
+
+/** Tauscht die Sortierzeit mit dem Nachbarn (dir −1 nach oben, +1 nach unten). */
+function swapAt(list: { id: string; at: number }[], id: string, dir: number, get: (id: string) => Y.Map<unknown> | undefined): boolean {
+  const i = list.findIndex(x => x.id === id), j = i + dir;
+  if (i < 0 || j < 0 || j >= list.length) return false;
+  const a = get(list[i].id), b = get(list[j].id);
+  if (!a || !b) return false;
+  // Gleiche Zeiten (gleichzeitig angelegt): erst auseinanderziehen.
+  const ta = list[i].at, tb = list[j].at === ta ? ta + dir : list[j].at;
+  a.set('at', tb);
+  b.set('at', ta);
+  return true;
+}
+
+export function moveTask(doc: Y.Doc, shift: string, task: string, dir: number): boolean {
+  const b = blockMap(doc, shift);
+  if (!b || b.get('type') === 'poll') return false;
+  const tasks = b.get('tasks') as Y.Map<Y.Map<unknown>>;
+  return swapAt(readBlock(shift, b).type === 'shift' ? (readBlock(shift, b) as PlanShift).tasks : [], task, dir, id => tasks.get(id));
+}
+
+export function moveOption(doc: Y.Doc, poll: string, option: string, dir: number): boolean {
+  const b = blockMap(doc, poll);
+  if (!b || b.get('type') !== 'poll') return false;
+  const opts = b.get('options') as Y.Map<Y.Map<unknown>>;
+  return swapAt((readBlock(poll, b) as PlanPoll).options, option, dir, id => opts.get(id));
+}
+
+/** Umfragen untereinander (Schichten stehen nach Zeit). */
+export function movePoll(doc: Y.Doc, poll: string, dir: number): boolean {
+  return swapAt(planPolls(doc), poll, dir, id => blockMap(doc, id) ?? undefined);
+}
+
+/** Nach Aufgabe: ganze Aufgabe nach oben bzw. unten (Reihenfolge in meta.groupOrder). */
+export function moveGroup(doc: Y.Doc, key: string, dir: number): boolean {
+  const keys = taskGroups(doc).map(g => g.key);
+  const i = keys.indexOf(key), j = i + dir;
+  if (i < 0 || j < 0 || j >= keys.length) return false;
+  [keys[i], keys[j]] = [keys[j], keys[i]];
+  doc.getMap<unknown>('meta').set('groupOrder', keys);
   return true;
 }
 
@@ -361,6 +423,8 @@ export type PlanActionInput =
   | { type: 'signup'; block: string; task: string; name: string; other?: boolean }
   | { type: 'unsign'; signup: string }
   | { type: 'rename'; name: string }
+  | { type: 'comment'; block: string; name: string; text: string }
+  | { type: 'uncomment'; comment: string }
   | { type: 'vote'; block: string; name: string; picks: Record<string, unknown>; other?: boolean; target?: string };
 
 /**
@@ -381,6 +445,14 @@ export function applyAction(doc: Y.Doc, a: PlanActionInput, pids: string[], edit
     signups.delete(String(a.signup));
     return { ok: true };
   }
+  if (a.type === 'uncomment') {
+    const comments = doc.getMap<PlanComment>('comments');
+    const c = comments.get(String(a.comment));
+    if (!c) return { ok: true };
+    if (!editor && !pids.includes(c.pid)) return { ok: false, error: 'Löschen kann nur, wer kommentiert hat.' };
+    comments.delete(String(a.comment));
+    return { ok: true };
+  }
   if (a.type === 'rename') {
     // Eigenen Namen nachträglich ändern: an allen eigenen Eintragungen und Antworten.
     const name = cleanName(a.name);
@@ -389,6 +461,8 @@ export function applyAction(doc: Y.Doc, a: PlanActionInput, pids: string[], edit
     for (const [k, x] of [...signups.entries()]) if (x && pids.includes(x.pid) && x.name !== name) signups.set(k, { ...x, name });
     const votes = doc.getMap<Vote>('votes');
     for (const [k, v] of [...votes.entries()]) if (v && pids.includes(v.pid) && v.name !== name) votes.set(k, { ...v, name });
+    const comments = doc.getMap<PlanComment>('comments');
+    for (const [k, c] of [...comments.entries()]) if (c && pids.includes(c.pid) && c.name !== name) comments.set(k, { ...c, name });
     return { ok: true };
   }
   const b = blockMap(doc, String(a.block));
@@ -396,6 +470,16 @@ export function applyAction(doc: Y.Doc, a: PlanActionInput, pids: string[], edit
   const block = readBlock(String(a.block), b);
   const name = cleanName(a.name);
   if (!name) return { ok: false, error: 'Bitte einen Namen angeben.' };
+  if (a.type === 'comment') {
+    // Kommentieren geht auch, wenn das Eintragen geschlossen ist.
+    const text = cleanText(a.text, MAX_COMMENT).trim();
+    if (!text) return { ok: false, error: 'Der Kommentar ist leer.' };
+    const comments = doc.getMap<PlanComment>('comments');
+    if (comments.size >= MAX_COMMENTS) return { ok: false, error: 'Zu viele Kommentare.' };
+    const id = rid();
+    comments.set(id, { id, block: block.id, name, text, pid, at: Date.now() });
+    return { ok: true, id };
+  }
   if (closed) return { ok: false, error: 'Eintragen ist geschlossen.' };
 
   if (a.type === 'signup') {
@@ -565,11 +649,13 @@ export function planJson(doc: Y.Doc) {
           ...(p.maybe ? { maybe: votes.filter(v => v.picks[o.id] === 2).map(v => v.name) } : {}),
         })),
         voters: votes.length,
+        comments: commentsOf(doc, p.id).map(c => ({ name: c.name, text: c.text })),
       };
     }),
     shifts: planShifts(doc).map(s => ({
       id: s.id, title: s.title, date: s.date, start: s.start, end: s.end, note: s.note,
       tasks: s.tasks.map(t => ({ id: t.id, name: t.name, need: t.need, signups: (byTask.get(`${s.id}|${t.id}`) || []).map(x => ({ id: x.id, name: x.name })) })),
+      comments: commentsOf(doc, s.id).map(c => ({ name: c.name, text: c.text })),
     })),
   };
 }
@@ -579,6 +665,10 @@ const oneLine = (s: string) => s.replace(/[\r\n]+/g, ' ');
 export function planMarkdown(doc: Y.Doc): string {
   const meta = planMeta(doc);
   const lines = [`# ${oneLine(meta.title) || 'Dienstplan'}`];
+  const quoteComments = (block: string) => {
+    const list = commentsOf(doc, block);
+    if (list.length) lines.push('', ...list.map(c => `> **${oneLine(c.name)}:** ${oneLine(c.text)}  `));
+  };
   if (meta.place) lines.push('', `📍 ${oneLine(meta.place)}`);
   if (meta.info.trim()) lines.push('', meta.info.trim());
   const polls = planPolls(doc);
@@ -595,6 +685,7 @@ export function planMarkdown(doc: Y.Doc): string {
         const who = [...yes, ...maybe];
         lines.push(`- ${oneLine(o.label) || 'Antwort'}: ${yes.length}${who.length ? ` – ${who.join(', ')}` : ''}`);
       }
+      quoteComments(p.id);
     }
   }
   const byTask = signupsByTask(doc);
@@ -625,6 +716,7 @@ export function planMarkdown(doc: Y.Doc): string {
       const label = oneLine(t.name) || (s.tasks.length > 1 ? 'Aufgabe' : 'Plätze');
       lines.push(`- ${label} ${people(s, t)}`);
     }
+    quoteComments(s.id);
   }
   return lines.join('\n') + '\n';
 }

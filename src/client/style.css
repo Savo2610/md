@@ -1616,3 +1616,22 @@ body.is-plan #bar { background: var(--bg); backdrop-filter: none; -webkit-backdr
 .pl-print .pp-row.cont .pp-shift td { border-top: 0; }
 .pl-print .pp-when { width: 46%; color: #000; font-variant-numeric: tabular-nums; }
 .pl-print .pp-nw { white-space: nowrap; }
+
+/* Dienstplan: ⋯ an den Karten, Kommentare */
+.pl-head-end { display: inline-flex; align-items: center; gap: 2px; justify-self: end; }
+.pl-card-more { width: 24px; height: 24px; margin-right: -6px; }
+.pl-slot-head .pl-head-end { margin-left: auto; }
+.pl-slot-head .pl-head-end .pl-count { margin-left: 0; }
+.pl-comments { display: grid; gap: 4px; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); font-size: 14px; line-height: 1.4; color: var(--fg-soft); }
+.pl-comment { display: flex; align-items: baseline; gap: 0 4px; }
+.pl-comment b { color: var(--fg); font-weight: 700; white-space: nowrap; }
+.pl-comment > span:not(.pl-comment-at) { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
+.pl-comment-at { white-space: nowrap; }
+.pl-comment .pl-icon { margin-left: auto; }
+.pl-comment-at { color: var(--faint); font-size: 12.5px; margin-left: 4px; }
+.pl-comment .pl-icon { width: 20px; height: 20px; padding: 4px; align-self: center; }
+.pl-pop-comment { flex-direction: column; align-items: stretch; }
+.pl-pop-comment textarea { width: 18rem; max-width: 70vw; border: 1px solid var(--line); border-radius: 5px; padding: 7px 9px; background: var(--bg); color: var(--fg); font: inherit; font-size: 15px; resize: vertical; }
+.pl-pop-comment textarea:focus { border-color: var(--accent); outline: none; }
+.pl-pop-comment .t.boxed { align-self: flex-end; }
+@media print { .pl-comments { display: none; } }

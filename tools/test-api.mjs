@@ -578,6 +578,14 @@ if (!LIVE && vars.DEV_LOGIN === '1') {
   d = await j(await fetch(`${BASE}/api/plans/${planId}`));
   ok(r.ok && d.polls[0].options[0].yes.includes('Opa Karl') && !d.polls[0].options[1].yes.includes('Opa Karl'), 'Wer für jemanden abgestimmt hat, ändert die Antwort');
 
+  // Kommentare: schreiben, nur selbst (oder Planer) löschen.
+  r = await act({ type: 'comment', block: shift.id, name: 'Anna B.', text: 'Bringe Bänke mit', token: tok(1) });
+  const cid = (await j(r)).id;
+  d = await j(await fetch(`${BASE}/api/plans/${planId}`));
+  ok(r.ok && d.shifts[0].comments[0].text === 'Bringe Bänke mit', 'Kommentieren');
+  ok((await act({ type: 'uncomment', comment: cid, token: tok(2) })).status === 409, 'Fremde löschen keinen Kommentar');
+  ok((await act({ type: 'uncomment', comment: cid, token: tok(1) })).ok, 'Eigenen Kommentar löschen');
+
   const patch = (ops, key = planKey) => fetch(`${BASE}/api/plans/${planId}`, { method: 'PATCH', headers: { 'x-edit-key': key, 'content-type': 'application/json' }, body: JSON.stringify({ ops }) });
   r = await patch([{ op: 'set_plan', title: 'x' }], 'falsch');
   ok(r.status === 401, 'PATCH ohne passenden Schlüssel → 401');

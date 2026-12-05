@@ -18,7 +18,7 @@ import { account, accountItems } from './account';
 import { toolMenu, NEW } from './nav';
 import {
   addOption, addPoll, addShift, addTask, cleanDate, cleanName, cleanTime, dayLabel, duplicateShift, duration, isNight, minutes, planBlocks, planMarkdown, planMeta,
-  removeBlock, removeOption, removeTask, setMeta, signupsByTask, taskGroups, timeRange, updateBlock, updateOption, updateTask, votesOf,
+  removeBlock, removeOption, removeTask, setMeta, signupsByTask, taskGroups, commentsOf, moveTask, moveOption, movePoll, moveGroup, MAX_COMMENT, timeRange, updateBlock, updateOption, updateTask, votesOf,
   MAX_NEED, type PlanPoll, type PlanShift, type PlanTask, type Pick, type Signup, type TaskGroup,
 } from '../shared/plan';
 import type { EditorStatus, Peer } from './editor';
@@ -264,6 +264,17 @@ function popForm(anchor: HTMLElement, opts: { value: string; placeholder: string
     opts.submit(v);
   });
   setTimeout(() => { input.focus(); input.select(); }, 20);
+}
+
+/** Kommentar schreiben, im Fenster am Knopf. Enter schickt ab, Umschalt+Enter macht eine neue Zeile. */
+function popComment(anchor: HTMLElement, submit: (text: string) => void) {
+  const area = el('textarea', { rows: '3', placeholder: 'Kommentar', maxlength: String(MAX_COMMENT), 'aria-label': 'Kommentar' }) as HTMLTextAreaElement;
+  const form = el('form', { class: 'pl-pop-form pl-pop-comment' }, area, el('button', { type: 'submit', class: 't boxed' }, 'Senden'));
+  const close = popover(anchor, form, 'right');
+  const send = () => { const t = area.value.trim(); if (!t) { area.focus(); return; } close(); submit(t); };
+  form.addEventListener('submit', e => { e.preventDefault(); send(); });
+  area.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } });
+  setTimeout(() => area.focus(), 20);
 }
 
 // ── Mit KI erstellen ────────────────────────────────────────────────────────
@@ -774,6 +785,41 @@ export function mountPlan(o: PlanOptions): PlanHandle {
     return people;
   }
 
+  /** Kommentare unter einer Karte: klein, mit Name; eigene (Planer: alle) löschbar. */
+  function commentList(block: string): HTMLElement | '' {
+    const list = commentsOf(ydoc, block);
+    if (!list.length) return '';
+    const box = el('div', { class: 'pl-comments' });
+    for (const c of list) {
+      const row = el('div', { class: 'pl-comment' }, el('b', {}, c.name), ' ', el('span', {}, c.text), el('span', { class: 'pl-comment-at' }, ago(c.at)));
+      if (isMine(c.pid)) row.append(iconButton(ICON.x, 'Kommentar löschen', () => act({ type: 'uncomment', comment: c.id }, `c:${c.id}`), 'quiet'));
+      else if (canEdit) row.append(iconButton(ICON.x, 'Kommentar löschen', async () => { if (await ask('Kommentar löschen?', '', 'Löschen')) act({ type: 'uncomment', comment: c.id }, `c:${c.id}`, true); }, 'quiet'));
+      box.append(row);
+    }
+    return box;
+  }
+
+  function comment(anchor: HTMLElement, block: string) {
+    withName(anchor, name => popComment(anchor, text => act({ type: 'comment', block, name, text }, `k:${block}`)));
+  }
+
+  /** ⋯ an Karten zum Eintragen: Kommentieren (und bei Umfragen: für weitere Person). */
+  function cardMore(block: string, extra: [string, (b: HTMLElement) => void][] = []): HTMLElement {
+    const b: HTMLButtonElement = iconButton(ICON.more, 'Mehr', () => popMenu(b, [
+      ...extra.map(([label, run]) => [label, () => run(b)] as [string, () => void]),
+      ['Kommentieren', () => comment(b, block)],
+    ]), 'quiet pl-card-more');
+    return b;
+  }
+
+  /** Planen: Nach oben / Nach unten, nur wo es geht. */
+  function moveItems(index: number, count: number, move: (dir: number) => void): [string, () => void][] {
+    const items: [string, () => void][] = [];
+    if (index > 0) items.push(['Nach oben', () => move(-1)]);
+    if (index < count - 1) items.push(['Nach unten', () => move(1)]);
+    return items;
+  }
+
   /** Uhrzeit wie „15:00–17:30“, nachts mit Hinweis (das Datum ist der Veranstaltungstag). */
   const whenText = (s: PlanShift) => el('span', { class: 'pl-time' }, timeRange(s) || 'Ganztägig', isNight(s.start) ? el('span', { class: 'pl-night' }, 'nachts') : '');
 
@@ -788,7 +834,7 @@ export function mountPlan(o: PlanOptions): PlanHandle {
     card.append(el('div', { class: 'pl-card-head' },
       el('div', { class: 'pl-when' }, whenText(s), len ? el('span', { class: 'pl-len' }, len) : ''),
       el('h3', {}, s.title || 'Schicht'),
-      el('span', { class: 'pl-count', title: `${have} von ${need} Plätzen belegt` }, `${have}/${need}`),
+      el('span', { class: 'pl-head-end' }, el('span', { class: 'pl-count', title: `${have} von ${need} Plätzen belegt` }, `${have}/${need}`), cardMore(s.id)),
     ));
     if (s.note.trim()) card.append(richText(s.note.trim(), 'pl-note'));
     const single = s.tasks.length === 1 && !s.tasks[0].name;
@@ -796,7 +842,7 @@ export function mountPlan(o: PlanOptions): PlanHandle {
     for (const t of s.tasks) {
       rows.append(el('div', { class: single ? 'pl-task single' : 'pl-task' }, single ? '' : el('span', { class: 'pl-task-name' }, t.name || 'Aufgabe'), peopleRow(s, t, byTask, mineHere)));
     }
-    card.append(rows);
+    card.append(rows, commentList(s.id));
     return card;
   }
 
@@ -809,9 +855,10 @@ export function mountPlan(o: PlanOptions): PlanHandle {
       el('span', { class: 'pl-slot-day' }, shortDay(s.date)),
       whenText(s),
       s.title ? el('span', { class: 'pl-slot-title' }, s.title) : '',
-      el('span', { class: 'pl-count' }, `${Math.min(list.length, t.need)}/${t.need}`),
+      el('span', { class: 'pl-head-end' }, el('span', { class: 'pl-count' }, `${Math.min(list.length, t.need)}/${t.need}`), cardMore(s.id)),
     ), peopleRow(s, t, byTask, mineHere));
     if (s.note.trim()) card.append(richText(s.note.trim(), 'pl-note'));
+    card.append(commentList(s.id));
     return card;
   }
 
@@ -987,11 +1034,14 @@ export function mountPlan(o: PlanOptions): PlanHandle {
     const rows = el('div', { class: 'pl-tasks' });
     for (const t of s.tasks) {
       const list = byTask.get(`${s.id}|${t.id}`) || [];
-      const remove = s.tasks.length > 1
-        ? iconButton(ICON.x, 'Aufgabe entfernen', async () => {
-          if (list.length && !(await ask('Aufgabe entfernen?', `${list.length === 1 ? 'Eine Person ist' : `${list.length} Personen sind`} dafür eingetragen.`, 'Entfernen'))) return;
-          change(() => removeTask(ydoc, s.id, t.id));
-        }, 'quiet')
+      const k = s.tasks.indexOf(t);
+      const items: [string, () => void, string?][] = [...moveItems(k, s.tasks.length, dir => change(() => moveTask(ydoc, s.id, t.id, dir)))];
+      if (s.tasks.length > 1) items.push(['Entfernen', async () => {
+        if (list.length && !(await ask('Aufgabe entfernen?', `${list.length === 1 ? 'Eine Person ist' : `${list.length} Personen sind`} dafür eingetragen.`, 'Entfernen'))) return;
+        change(() => removeTask(ydoc, s.id, t.id));
+      }, 'danger']);
+      const remove: HTMLElement = items.length
+        ? iconButton(ICON.more, 'Mehr', () => popMenu(remove, items), 'quiet')
         : el('span', { class: 'pl-icon-space' });
       const name = field(`${s.id}:${t.id}:name`, t.name, v => updateTask(ydoc, s.id, t.id, { name: v }), { placeholder: s.tasks.length === 1 ? 'Aufgabe (optional)' : 'Aufgabe', 'aria-label': 'Aufgabe', maxlength: '60', enterkeyhint: 'next' });
       // Enter: gleich die nächste Aufgabe.
@@ -1008,7 +1058,7 @@ export function mountPlan(o: PlanOptions): PlanHandle {
     const addTaskBtn = el('button', { type: 'button', class: 't pl-add-task' }, '+ Aufgabe');
     addTaskBtn.addEventListener('click', () => change(() => { const id = addTask(ydoc, s.id, '', 1); if (id) focusLater(`${s.id}:${id}:name`); }));
     rows.append(addTaskBtn);
-    card.append(rows);
+    card.append(rows, commentList(s.id));
     return card;
   }
 
@@ -1019,7 +1069,8 @@ export function mountPlan(o: PlanOptions): PlanHandle {
     const card = el('section', { class: 'pl-card pl-group editing' });
     const name = field(`group:${g.key}:name`, g.name, v => { for (const { shift, task } of g.slots) updateTask(ydoc, shift.id, task.id, { name: v }); },
       { class: 'pl-h3-input', placeholder: 'Aufgabe, z. B. Grill', 'aria-label': 'Aufgabe', maxlength: '60' });
-    const more = iconButton(ICON.more, 'Mehr', () => popMenu(more, [['Löschen', async () => {
+    const groups = taskGroups(ydoc);
+    const more = iconButton(ICON.more, 'Mehr', () => popMenu(more, [...moveItems(groups.findIndex(x => x.key === g.key), groups.length, dir => change(() => moveGroup(ydoc, g.key, dir))), ['Löschen', async () => {
       const n = g.slots.reduce((sum, x) => sum + countSignups(x.shift, byTask, x.task), 0);
       if (n && !(await ask('Aufgabe löschen?', `${n === 1 ? 'Eine Person ist' : `${n} Personen sind`} eingetragen.`, 'Löschen'))) return;
       change(() => { for (const x of g.slots) removeSlot(x.shift, x.task); });
@@ -1059,9 +1110,10 @@ export function mountPlan(o: PlanOptions): PlanHandle {
     const votes = votesOf(ydoc, p.id);
     const mine = localPicks.get(`${p.id}|${voterKey(p)}`)?.picks ?? currentVote(p)?.picks ?? {};
     const card = el('section', { class: 'pl-card pl-poll' });
+    const forOther: [string, (b: HTMLElement) => void][] = closed ? [] : [['Für weitere Person abstimmen', b => popForm(b, { value: '', placeholder: 'Name', button: 'Weiter', submit: name => { proxy.set(p.id, { name }); render(); } })]];
     card.append(el('div', { class: 'pl-card-head' },
       el('h3', {}, p.title || 'Umfrage'),
-      el('span', { class: 'pl-count' }, votes.length === 1 ? '1 Antwort' : `${votes.length} Antworten`),
+      el('span', { class: 'pl-head-end' }, el('span', { class: 'pl-count' }, votes.length === 1 ? '1 Antwort' : `${votes.length} Antworten`), cardMore(p.id, forOther)),
     ));
     if (p.note.trim()) card.append(richText(p.note.trim(), 'pl-note'));
     const max = Math.max(1, ...p.options.map(o => votes.filter(v => v.picks[o.id] === 1).length));
@@ -1082,10 +1134,10 @@ export function mountPlan(o: PlanOptions): PlanHandle {
       list.append(el('div', { class: 'pl-opt-row' }, b, names.length ? el('div', { class: 'pl-opt-names' }, names.join(', ')) : ''));
     }
     card.append(list);
-    if (!closed) {
-      // Für wen: man selbst, schon Hinzugefügte, „+ Name“.
-      const others = votes.filter(v => v.by && isMine(v.by));
-      const x = proxy.get(p.id);
+    // Für wen man abstimmt: nur sichtbar, wenn man schon für jemand anderen abgestimmt hat.
+    const others = closed ? [] : votes.filter(v => v.by && isMine(v.by));
+    const x = closed ? undefined : proxy.get(p.id);
+    if (others.length || x || (p.maybe && !closed)) {
       const who = el('div', { class: 'pl-voters' });
       const pick = (label: string, active: boolean, run: () => void) => {
         const b = el('button', { type: 'button', class: `pl-voter${active ? ' on' : ''}`, 'aria-pressed': String(active) }, label);
@@ -1097,12 +1149,10 @@ export function mountPlan(o: PlanOptions): PlanHandle {
         for (const v of others) pick(v.name, x?.pid === v.pid, () => { proxy.set(p.id, { name: v.name, pid: v.pid }); render(); });
         if (x && !x.pid) pick(x.name, true, () => {});
       }
-      const add = el('button', { type: 'button', class: 'pl-voter add' }, '+ Name');
-      add.addEventListener('click', () => popForm(add, { value: '', placeholder: 'Name', button: 'Weiter', submit: name => { proxy.set(p.id, { name }); render(); } }));
-      who.append(add);
-      if (p.maybe) who.append(el('span', { class: 'pl-legend' }, svgIcon(ICON.check), 'ja', svgIcon(ICON.maybe), 'vielleicht'));
+      if (p.maybe && !closed) who.append(el('span', { class: 'pl-legend' }, svgIcon(ICON.check), 'ja', svgIcon(ICON.maybe), 'vielleicht'));
       card.append(who);
     }
+    card.append(commentList(p.id));
     return card;
   }
 
@@ -1113,6 +1163,8 @@ export function mountPlan(o: PlanOptions): PlanHandle {
       const items: [string, () => void, string?][] = [];
       const note = noteItem(p.id, p.note);
       if (note) items.push(note);
+      const polls = planBlocks(ydoc).filter(b => b.type === 'poll');
+      items.push(...moveItems(polls.findIndex(b => b.id === p.id), polls.length, dir => change(() => movePoll(ydoc, p.id, dir))));
       items.push(['Löschen', async () => {
         if (votes.length && !(await ask('Umfrage löschen?', `${votes.length === 1 ? 'Eine Antwort geht' : `${votes.length} Antworten gehen`} verloren.`, 'Löschen'))) return;
         change(() => removeBlock(ydoc, p.id));
@@ -1134,10 +1186,15 @@ export function mountPlan(o: PlanOptions): PlanHandle {
         e.preventDefault();
         change(() => { const id = addOption(ydoc, p.id, ''); if (id) focusLater(`${p.id}:${id}`, false); });
       });
+      const k = p.options.indexOf(opt);
+      const optMore: HTMLButtonElement = iconButton(ICON.more, 'Mehr', () => popMenu(optMore, [
+        ...moveItems(k, p.options.length, dir => change(() => moveOption(ydoc, p.id, opt.id, dir))),
+        ['Entfernen', () => change(() => removeOption(ydoc, p.id, opt.id)), 'danger'],
+      ]), 'quiet');
       list.append(el('div', { class: 'pl-task-line' },
         label,
         el('span', { class: 'pl-opt-count' }, n ? String(n) : ''),
-        iconButton(ICON.x, 'Antwort entfernen', () => change(() => removeOption(ydoc, p.id, opt.id)), 'quiet'),
+        optMore,
       ));
     }
     const addOpt = el('button', { type: 'button', class: 't pl-add-task' }, '+ Antwort');
@@ -1152,7 +1209,7 @@ export function mountPlan(o: PlanOptions): PlanHandle {
     card.append(el('div', { class: 'pl-settings' },
       check('Mehrere Antworten', p.multi, v => updateBlock(ydoc, p.id, { multi: v })),
       check('„Vielleicht“', p.maybe, v => updateBlock(ydoc, p.id, { maybe: v })),
-    ));
+    ), commentList(p.id));
     return card;
   }
 
