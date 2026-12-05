@@ -4,7 +4,8 @@
 //   meta     Schlüssel/Wert: id, created, updated, accessed, editKey, ownerKey,
 //            pinned, imageBytes, markdown (letzter Stand als Text), title,
 //            flushedSeq, trashed (Zeitpunkt, wenn im Papierkorb),
-//            kind ('board' für Whiteboards, 'pack' für Packlisten, sonst leer: Markdown),
+//            kind ('board' für Whiteboards, 'pack' für Packlisten, 'plan' für
+//            Dienstpläne, sonst leer: Markdown),
 //            agent ('1': von einem Agenten ohne API-Schlüssel angelegt),
 //            shareCode, shareUntil (6-stelliger Code zum Freischalten, gültig bis)
 //
@@ -35,6 +36,7 @@ import * as syncProtocol from 'y-protocols/sync';
 import { titleOf } from '../shared/render';
 import { boardMarkdown, MAX_ITEMS } from '../shared/board';
 import { packMarkdown, MAX_PACK_ITEMS } from '../shared/pack';
+import { applyAction, applyOps, MAX_BLOCKS, planJson, planMarkdown, type PlanActionInput, type PlanOp } from '../shared/plan';
 import { isRandomId, randomDigits, randomToken, timingSafeEqual } from './crypto';
 import { registry, type Env } from './env';
 
@@ -64,8 +66,12 @@ interface Attachment {
   aw: Record<string, number>;
 }
 
-export type DocKind = 'md' | 'board' | 'pack';
-const KINDS: DocKind[] = ['board', 'pack'];
+/** Ergebnis von Eintragen/Abstimmen bzw. Änderungen am Dienstplan (flach, damit es über RPC typisiert bleibt). */
+export interface PlanOpResult { ok?: boolean; id?: string; tasks?: { id: string; name: string }[]; options?: { id: string; label: string }[] }
+export interface PlanResult { ok: boolean; id?: string; results?: PlanOpResult[]; error?: string; status?: number }
+
+export type DocKind = 'md' | 'board' | 'pack' | 'plan';
+const KINDS: DocKind[] = ['board', 'pack', 'plan'];
 export const docKind = (v: unknown): DocKind => (KINDS.includes(v as DocKind) ? (v as DocKind) : 'md');
 
 export interface DocInfo {
@@ -151,7 +157,7 @@ export class Doc extends DurableObject<Env> {
   /** Text bzw. aus Board oder Packliste erzeugtes Markdown. */
   private current(doc: Y.Doc): string {
     const kind = this.kind();
-    return kind === 'board' ? boardMarkdown(doc) : kind === 'pack' ? packMarkdown(doc) : doc.getText('md').toString();
+    return kind === 'board' ? boardMarkdown(doc) : kind === 'pack' ? packMarkdown(doc) : kind === 'plan' ? planMarkdown(doc) : doc.getText('md').toString();
   }
 
   /** Aktueller Text, ohne das Yjs-Dokument zu laden, wenn der Schnappschuss aktuell ist. */
@@ -339,6 +345,43 @@ export class Doc extends DurableObject<Env> {
     this.set('imageBytes', used + size);
     this.scheduleFlush();
     return this.imagePrefix();
+  }
+
+  // ── Dienstplan ────────────────────────────────────────────────────────────
+  // Eintragen und Abstimmen laufen hier durch, nicht über den WebSocket: Das
+  // Objekt arbeitet eine Anfrage nach der anderen ab, so prüft es freie
+  // Plätze verlässlich. Wer den Plan offen hat, sieht die Änderung sofort
+  // (onUpdate verteilt sie wie jede andere).
+
+  /** `action`: PlanActionInput als JSON (RPC-Typen kennen kein unknown). */
+  planAction(action: string, pids: string[], editor: boolean): PlanResult {
+    const a = JSON.parse(action) as PlanActionInput;
+    if (!this.live() || this.kind() !== 'plan') return { ok: false, error: 'Plan nicht gefunden.', status: 404 };
+    let result: PlanResult = { ok: false, error: 'Ging nicht.' };
+    this.load().transact(() => { result = applyAction(this.load(), a, pids, editor); }, 'api');
+    return result;
+  }
+
+  /** Änderungen von Agenten. Erst auf einer Kopie probieren: ganz oder gar nicht. */
+  planOps(opsJson: string): PlanResult {
+    const ops = JSON.parse(opsJson) as PlanOp[];
+    if (!this.live() || this.kind() !== 'plan') return { ok: false, error: 'Plan not found.', status: 404 };
+    const doc = this.load();
+    const trial = new Y.Doc();
+    Y.applyUpdate(trial, Y.encodeStateAsUpdate(doc));
+    try {
+      trial.transact(() => applyOps(trial, ops));
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err), status: 400 };
+    }
+    let results: PlanOpResult[] = [];
+    doc.transact(() => { results = applyOps(doc, ops) as PlanOpResult[]; }, 'api');
+    return { ok: true, results };
+  }
+
+  planState(): ReturnType<typeof planJson> | null {
+    if (!this.live() || this.kind() !== 'plan') return null;
+    return planJson(this.load());
   }
 
   // ── Umbenennen ────────────────────────────────────────────────────────────
@@ -602,6 +645,7 @@ export class Doc extends DurableObject<Env> {
   private full(): boolean {
     if (this.kind() === 'board') return this.load().getMap('items').size > MAX_ITEMS;
     if (this.kind() === 'pack') return this.load().getMap('items').size > MAX_PACK_ITEMS;
+    if (this.kind() === 'plan') return this.load().getMap('blocks').size > MAX_BLOCKS;
     return this.text().length > MAX_CHARS;
   }
 

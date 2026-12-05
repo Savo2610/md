@@ -19,6 +19,11 @@
 //                        /<id> einer Packliste leitet hierher weiter
 //   /pack/new            neue Packliste mit zufälliger ID
 //   /pack/umzug          Umzug aus der alten Packliste (packliste.ts)
+//   /plan                Dienstpläne: eigene Pläne und „Neuer Plan“
+//   /plan/<id>           Dienstplan (eigener Bereich wie /pack, eigene App);
+//                        /<id> eines Plans leitet hierher weiter
+//   /plan/new            neuer Dienstplan mit zufälliger ID
+//   /mcp                 MCP-Server für Agenten (Dienstpläne, plans.ts)
 //   /i/<id>/<datei>      Bilder aus R2
 //   /m/<datei>           Memo-Anhang, nur fürs eigene Konto
 //   /datenschutz         Datenschutzerklärung
@@ -46,6 +51,8 @@
 //   POST   /api/admin/memos          Memos fürs Admin-Konto vorbereiten ({ memos: [{ text, created }] }),
 //                                    sie wandern beim nächsten Öffnen von /memos hinein
 //   GET    /api/pack/umzug           alte Packlisten des Kontos; POST zieht sie um
+//   POST   /api/plans                Dienstplan anlegen (Agenten), GET/PATCH /api/plans/<id>,
+//                                    POST /api/plans/<id>/act eintragen/abstimmen (plans.ts)
 //
 // Konto (optional, Google-Login, siehe auth.ts; Cookie md_session):
 //   GET    /auth/login, /auth/callback, POST /auth/logout
@@ -66,7 +73,8 @@
 //   POST   /api/me/memos/<id>/doc    Memo als md-Dokument (verknüpft), liefert { doc, url }
 //
 // Weitere Domains: memos.veerka.mp → /memos, board.veerka.mp und wb.veerka.mp
-// → neues Board, pack.veerka.mp → Packliste.
+// → neues Board, pack.veerka.mp → Packliste, plan.veerka.mp → Dienstpläne
+// (dort antworten /mcp und /api/plans direkt).
 
 import { render } from '../shared/render';
 import { tagsOf } from '../shared/tags';
@@ -80,14 +88,15 @@ import { serveFile } from './files';
 import { ratesFor } from './fx';
 import { decodeURIComponentSafe, fail, moved, notFound, redirect, text } from './http';
 import { memoFile, memosPage } from './memos';
-import { accountBoot, MD_APP, page, PACK_APP, privacyPage, rawMarkdown } from './pages';
+import { accountBoot, MD_APP, page, PACK_APP, PLAN_APP, privacyPage, rawMarkdown } from './pages';
+import { mcp, PLAN_HOST, userPid } from './plans';
 
 export { Doc } from './doc';
 export { Registry } from './registry';
 export { Account } from './account';
 
 /** Statische Dateien, die direkt aus public/ kommen. */
-const STATIC_FILES = new Set(['/favicon.svg', '/sw.js', '/manifest.webmanifest', '/memos.webmanifest', '/pack.webmanifest', '/apple-touch-icon.png', '/memos-touch-icon.png', '/pack-touch-icon.png']);
+const STATIC_FILES = new Set(['/favicon.svg', '/sw.js', '/manifest.webmanifest', '/memos.webmanifest', '/pack.webmanifest', '/apple-touch-icon.png', '/memos-touch-icon.png', '/pack-touch-icon.png', '/plan.webmanifest', '/plan-touch-icon.png']);
 
 const APP = '<main id="app"></main>';
 
@@ -103,6 +112,10 @@ export default {
     if (url.hostname === 'board.veerka.mp' || url.hostname === 'wb.veerka.mp') return redirect(`https://md.veerka.mp${path}#board`);
     // Dasselbe für Packlisten. Ohne Pfad: zuletzt benutzte Packliste (/pack).
     if (url.hostname === 'pack.veerka.mp') return redirect(path === '/' ? 'https://md.veerka.mp/pack' : `https://md.veerka.mp/pack${path}`);
+    // Dienstpläne: Agenten erreichen MCP und API direkt, alles andere geht zur App auf md.
+    if (url.hostname === PLAN_HOST && path !== '/mcp' && !path.startsWith('/api/plans') && path !== '/llms.txt') {
+      return redirect(path === '/' ? 'https://md.veerka.mp/plan' : `https://md.veerka.mp/plan${path}`);
+    }
 
     if (/^\/(assets|fonts|icons)\//.test(path) || STATIC_FILES.has(path)) return env.ASSETS.fetch(req);
     if (path === '/robots.txt') {
@@ -112,7 +125,15 @@ export default {
       // Trainings-Crawler sperrt Cloudflare (verwaltete robots.txt davor).
       return text('# Dokumente sind per noindex von Suchmaschinen ausgenommen.\n# KI-Agenten: https://md.veerka.mp/llms.txt\n', 200, { 'cache-control': 'public, max-age=86400' });
     }
-    if (path === '/llms.txt') return agentGuide(url.origin);
+    if (path === '/llms.txt') return agentGuide(url.hostname === PLAN_HOST ? 'https://md.veerka.mp' : url.origin);
+    if (path === '/mcp') {
+      try {
+        return await mcp(req, env);
+      } catch (err) {
+        console.error(err);
+        return fail(500, 'Interner Fehler.');
+      }
+    }
     if (path.startsWith('/auth/')) {
       try {
         return await auth(req, env, url);
@@ -140,15 +161,18 @@ export default {
       case '/pack/umzug':
         return page(req, 'Packliste', APP, { page: path === '/pack' ? 'packstart' : 'umzug', ...accountBoot(await currentUser(req, env), env) }, 200, PACK_APP);
       case '/pack/new': return redirect(`/pack/${randomId()}`);
+      case '/plan': return page(req, 'Dienstpläne', APP, { page: 'planstart', ...accountBoot(await currentUser(req, env), env) }, 200, PLAN_APP);
+      case '/plan/new': return redirect(`/plan/${randomId()}`);
       case '/datenschutz': return privacyPage(req);
     }
 
-    if (path.startsWith('/pack/')) {
-      const seg = path.slice(6).replace(/\/+$/, '');
+    const area = /^\/(pack|plan)\//.exec(path)?.[1] as Area | undefined;
+    if (area) {
+      const seg = path.slice(area.length + 2).replace(/\/+$/, '');
       const id = seg.includes('/') ? null : normalizeId(seg);
       if (!id) return notFound();
-      if (!isCanonical(seg, id)) return redirect(`/pack/${encodeURIComponent(id)}${url.search}`, 301);
-      return docPage(req, env, ctx, id, true);
+      if (!isCanonical(seg, id)) return redirect(`/${area}/${encodeURIComponent(id)}${url.search}`, 301);
+      return docPage(req, env, ctx, id, area);
     }
     if (path.startsWith('/m/')) return memoFile(req, env, path.slice(3));
     if (path.startsWith('/i/')) {
@@ -181,17 +205,23 @@ export default {
 /** Steht die ID schon so in der Adresse, wie normalizeId() sie liefert? */
 const isCanonical = (seg: string, id: string) => encodeURIComponent(id) === seg || decodeURIComponentSafe(seg) === id;
 
+/** Eigene Bereiche (eigene Apps): Packlisten unter /pack/, Dienstpläne unter /plan/. */
+type Area = 'pack' | 'plan';
+
 /**
- * Seite eines Dokuments, Boards oder einer Packliste. `asPack`: aufgerufen
- * als /pack/<id>. Packlisten gehören dorthin (eigener Bereich der
- * Packlisten-App), alles andere nach /<id>.
+ * Seite eines Dokuments, Boards, einer Packliste oder eines Dienstplans.
+ * `area`: aufgerufen als /pack/<id> bzw. /plan/<id>. Packlisten und Pläne
+ * gehören dorthin (eigener Bereich ihrer App), alles andere nach /<id>.
  */
-async function docPage(req: Request, env: Env, ctx: ExecutionContext, id: string, asPack = false): Promise<Response> {
+async function docPage(req: Request, env: Env, ctx: ExecutionContext, id: string, area?: Area): Promise<Response> {
   const [info, user] = await Promise.all([docStub(env, id).info(true), currentUser(req, env)]);
   if (info.movedTo) return moved(info.movedTo, '');
   const search = new URL(req.url).search;
-  if (asPack && info.exists && info.kind !== 'pack') return redirect(`/${encodeURIComponent(id)}${search}`);
-  if (!asPack && info.kind === 'pack' && !info.trashed) return redirect(`/pack/${encodeURIComponent(id)}${search}`);
+  if (area && info.exists && info.kind !== area) return redirect(`/${encodeURIComponent(id)}${search}`);
+  if (!area && (info.kind === 'pack' || info.kind === 'plan') && !info.trashed) return redirect(`/${info.kind}/${encodeURIComponent(id)}${search}`);
+  const asPack = area === 'pack';
+  const appHead = area === 'pack' ? PACK_APP : area === 'plan' ? PLAN_APP : MD_APP;
+  const planMe = area === 'plan' && user ? await userPid(user, env) : undefined;
   const accept = req.headers.get('accept') || '';
   if (accept.includes('text/markdown') && !accept.includes('text/html')) return rawMarkdown(info, id, false);
 
@@ -200,6 +230,7 @@ async function docPage(req: Request, env: Env, ctx: ExecutionContext, id: string
     // Angemeldet braucht es keinen Spam-Schutz.
     const siteKey = user ? undefined : env.TURNSTILE_SITEKEY;
     if (asPack) return page(req, 'Packliste', APP, { ...common, exists: false, kind: 'pack', siteKey }, 200, PACK_APP);
+    if (area === 'plan') return page(req, 'Neuer Dienstplan', APP, { ...common, exists: false, kind: 'plan', siteKey, planMe }, 200, PLAN_APP);
     const app = `<main id="app">${agentNote(new URL(req.url).origin)}</main>`;
     return page(req, 'Neues Dokument', app, { ...common, exists: false, siteKey });
   }
@@ -220,11 +251,11 @@ async function docPage(req: Request, env: Env, ctx: ExecutionContext, id: string
 
   if (info.trashed) {
     // Für alle weg. Der Ersteller holt sich den Inhalt im Browser mit seinem Schlüssel.
-    return page(req, 'Gelöscht', APP, { ...common, exists: true, trashed: info.trashed, ownerKey: keys.ownerKey }, 410, asPack ? PACK_APP : MD_APP);
+    return page(req, 'Gelöscht', APP, { ...common, exists: true, trashed: info.trashed, ownerKey: keys.ownerKey }, 410, appHead);
   }
   const title = info.title || id;
-  if (info.kind === 'board' || info.kind === 'pack') {
-    return page(req, title, APP, { ...common, exists: true, kind: info.kind, ...keys }, 200, info.kind === 'pack' ? PACK_APP : MD_APP);
+  if (info.kind === 'board' || info.kind === 'pack' || info.kind === 'plan') {
+    return page(req, title, APP, { ...common, exists: true, kind: info.kind, ...keys, ...(planMe ? { planMe } : {}) }, 200, appHead);
   }
   await ratesFor([info.markdown]);
   const { html } = render(info.markdown);

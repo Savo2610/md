@@ -115,6 +115,32 @@ Encode it like \`encodeURIComponent\` (spaces \`%20\`, newlines \`%0A\`, \`#\` \
 - documents nobody opens for 12 months are deleted
 - no search engine indexing, but anyone with the link can read: do not publish secrets
 
+## Shift plans (Dienstplan)
+
+Sign-up sheets for shifts and polls. Everyone with the link signs up without an account; the edit link lets your user change everything later in the browser.
+
+MCP server (Streamable HTTP, no auth): \`${origin}/mcp\` with the tools \`create_plan\`, \`get_plan\`, \`edit_plan\`.
+
+Without MCP:
+
+\`\`\`bash
+curl -s ${origin}/api/plans -H "Content-Type: application/json" -d '{
+  "title": "Christmas market",
+  "info": "Please sign up for at least one shift.",
+  "shifts": [
+    { "title": "Shift 1", "date": "2026-12-05", "start": "15:00", "end": "17:30",
+      "tasks": [{ "name": "Beer", "need": 2 }, { "name": "Waffles", "need": 1 }] },
+    { "title": "Setup", "date": "2026-12-05", "start": "12:00", "end": "15:00", "need": 4 }
+  ],
+  "polls": [{ "title": "Who brings a cake?", "options": ["Saturday", "Sunday"], "multi": true }]
+}'
+\`\`\`
+
+The response has \`url\` (for sign-ups), \`editUrl\` (reply with this one) and \`editKey\`. \`"to": "${INBOX}"\` works as for documents.
+
+- Read: \`GET ${origin}/api/plans/<id>\` (JSON with ids, sign-ups, votes) or \`${origin}/<id>.md\`
+- Change: \`PATCH ${origin}/api/plans/<id>\` with header \`X-Edit-Key\` and \`{"ops": [...]}\`. Operations: \`set_plan\`, \`add_shift\`, \`add_poll\`, \`update\`, \`duplicate_shift\`, \`remove\`, \`add_task\`, \`update_task\`, \`remove_task\`, \`add_option\`, \`update_option\`, \`remove_option\`, \`signup\`, \`unsign\` (fields as in the MCP tool \`edit_plan\`, e.g. \`{"op": "update_task", "shift": "<id>", "task": "<id>", "need": 3}\`).
+
 ## Markdown
 
 GitHub Flavored Markdown (tables, task lists \`- [ ]\`), callouts \`:::info\` / \`:::success\` / \`:::warning\` / \`:::danger\` … \`:::\`, collapsible \`:::spoiler Title\`, math \`$…$\` and \`$$…$$\`, Mermaid (code block with language \`mermaid\`), \`[toc]\`, footnotes, \`==highlight==\`, \`{%youtube ID %}\`. Raw HTML is not rendered. The title is the first heading (or \`title:\` in front matter).
