@@ -138,7 +138,7 @@ const SHIFT_SCHEMA = {
   type: 'object',
   properties: {
     title: { type: 'string', description: 'e.g. "Schicht 1" or "Aufbau"' },
-    date: { type: 'string', description: 'YYYY-MM-DD' },
+    date: { type: 'string', description: 'YYYY-MM-DD, the day of the event: a shift starting after midnight (before 05:00) keeps the date of the evening before and is listed after it' },
     start: { type: 'string', description: 'HH:MM (24 h)' },
     end: { type: 'string', description: 'HH:MM (24 h), may be past midnight' },
     note: { type: 'string' },
@@ -163,7 +163,7 @@ const POLL_SCHEMA = {
 };
 
 const OPS_DOC = `Operations (applied in order, all or nothing):
-- {"op":"set_plan","title"?,"info"?,"closed"?}  closed=true stops sign-ups
+- {"op":"set_plan","title"?,"info"?,"closed"?,"group"?}  closed=true stops sign-ups; group "task" lists by task (each task with its own times) instead of by day
 - {"op":"add_shift", ...shift fields, "ref"?}  returns id and task ids
 - {"op":"add_poll", ...poll fields, "ref"?}  returns id and option ids
 - {"op":"update","id","title"?,"note"?,"date"?,"start"?,"end"?,"multi"?,"maybe"?}  shift or poll
