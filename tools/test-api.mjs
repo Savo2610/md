@@ -529,7 +529,7 @@ if (!LIVE && vars.DEV_LOGIN === '1') {
     polls: [{ title: 'Termin?', options: ['Mai', 'Juni'], maybe: true }],
   }) });
   d = await j(r);
-  ok(r.status === 201 && d.url.endsWith(`/plan/${planId}`) && d.editUrl.includes('#edit='), 'POST /api/plans legt Dienstplan an');
+  ok(r.status === 201 && (d.url.endsWith(`/plan/${planId}`) || d.url === `https://plan.veerka.mp/${planId}`) && d.editUrl.includes('#edit='), 'POST /api/plans legt Dienstplan an');
   const planKey = d.editKey;
   r = await fetch(`${BASE}/${planId}`, { redirect: 'manual', headers: HTML });
   ok(r.status === 302 && r.headers.get('location') === `/plan/${planId}`, '/<id> eines Plans leitet nach /plan/<id>');

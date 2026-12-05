@@ -31,7 +31,9 @@ export function planOrigin(req: Request): string {
   const u = new URL(req.url);
   return u.hostname === PLAN_HOST ? CANONICAL : u.origin;
 }
-export const planUrl = (origin: string, id: string) => `${origin}/plan/${encodeURIComponent(id)}`;
+/** Link zum Teilen: kurz über plan.veerka.mp/<id> (leitet nach md.veerka.mp/plan/<id> weiter, das #edit=… bleibt dabei erhalten). */
+export const planUrl = (origin: string, id: string) =>
+  new URL(origin).hostname === new URL(CANONICAL).hostname ? `https://${PLAN_HOST}/${encodeURIComponent(id)}` : `${origin}/plan/${encodeURIComponent(id)}`;
 
 async function sha(input: string): Promise<string> {
   const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input));

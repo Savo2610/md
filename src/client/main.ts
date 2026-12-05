@@ -34,6 +34,9 @@ export interface Boot {
   trashed?: number;
 }
 
+/** Dienstpläne teilt man kurz als plan.veerka.mp/<id> (leitet hierher weiter, #edit=… bleibt erhalten). */
+const planLink = (id: string) => (location.hostname === 'md.veerka.mp' ? `https://plan.veerka.mp/${encodeURIComponent(id)}` : `${location.origin}/plan/${encodeURIComponent(id)}`);
+
 const boot: Boot = JSON.parse($('#boot')!.textContent || '{}');
 account.init(boot);
 setAccountAdmin(!!boot.admin);
@@ -552,7 +555,7 @@ function startDoc(boot: Boot, host?: HTMLElement): DocSession {
     const err = el('p', { class: 'error' });
     const form = el('form', { class: 'field-row' },
       el('label', {}, 'Adresse'),
-      el('div', { class: 'field-line' }, el('div', { class: 'addr' }, el('span', { class: 'prefix' }, `${location.host}${docHref('', kindHere)}`), input), save, back),
+      el('div', { class: 'field-line' }, el('div', { class: 'addr' }, el('span', { class: 'prefix' }, isPlan ? planLink('').replace(/^https?:\/\//, '') : `${location.host}${docHref('', kindHere)}`), input), save, back),
       el('p', { class: 'hint' }, `Buchstaben, Ziffern und Bindestriche. ${exists ? (isRandom ? 'Die bisherige Adresse leitet weiter.' : 'Die bisherige Adresse wird wieder frei; alte Links funktionieren dann nicht mehr.') : ''}`),
       err,
     );
@@ -573,7 +576,7 @@ function startDoc(boot: Boot, host?: HTMLElement): DocSession {
   // ── Teilen: Links und eigener Name ────────────────────────────────────────
 
   function share() {
-    const base = `${location.origin}${docHref(id, kindHere)}`;
+    const base = isPlan ? planLink(id) : `${location.origin}${docHref(id, kindHere)}`;
     const body = el('div', { class: 'sheet' });
 
     const editHref = () => `${base}#edit=${editKey}`;
