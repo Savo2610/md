@@ -40,7 +40,8 @@ interface BlockBase { id: string; title: string; note: string; at: number }
 export interface PlanShift extends BlockBase { type: 'shift'; date: string; start: string; end: string; tasks: PlanTask[] }
 export interface PlanPoll extends BlockBase { type: 'poll'; multi: boolean; maybe: boolean; options: PlanOption[] }
 export type PlanBlock = PlanShift | PlanPoll;
-export interface Signup { id: string; block: string; task: string; name: string; pid: string; at: number }
+/** `by`: wer jemand anderen eingetragen hat (pid); darf ihn auch wieder austragen. */
+export interface Signup { id: string; block: string; task: string; name: string; pid: string; at: number; by?: string }
 /** 1 = ja, 2 = vielleicht */
 export type Pick = 1 | 2;
 export interface Vote { block: string; pid: string; name: string; at: number; picks: Record<string, Pick> }
@@ -320,14 +321,16 @@ export function setMeta(doc: Y.Doc, fields: Record<string, unknown>) {
 // ── Eintragen und Abstimmen (nur auf dem Server) ────────────────────────────
 
 export type PlanActionInput =
-  | { type: 'signup'; block: string; task: string; name: string }
+  | { type: 'signup'; block: string; task: string; name: string; other?: boolean }
   | { type: 'unsign'; signup: string }
+  | { type: 'rename'; name: string }
   | { type: 'vote'; block: string; name: string; picks: Record<string, unknown> };
 
 /**
  * Prüft und führt eine Aktion aus. `pids`: Kennungen, die die Person
  * nachweislich hat (die erste trägt sie ein). `editor`: darf den Plan
  * bearbeiten (trägt andere ein und aus, auch wenn das Eintragen gesperrt ist).
+ * `other`: jemand anderen eintragen (eigene Kennung, `by` merkt, von wem).
  */
 export function applyAction(doc: Y.Doc, a: PlanActionInput, pids: string[], editor: boolean): { ok: true; id?: string } | { ok: false; error: string } {
   const pid = pids[0];
@@ -336,9 +339,19 @@ export function applyAction(doc: Y.Doc, a: PlanActionInput, pids: string[], edit
     const signups = doc.getMap<Signup>('signups');
     const s = signups.get(String(a.signup));
     if (!s) return { ok: true };
-    if (!editor && !pids.includes(s.pid)) return { ok: false, error: 'Nur wer sich eingetragen hat, kann sich austragen.' };
+    if (!editor && !pids.includes(s.pid) && !(s.by && pids.includes(s.by))) return { ok: false, error: 'Austragen kann nur, wer eingetragen hat.' };
     if (closed) return { ok: false, error: 'Der Plan ist geschlossen. Austragen geht nur noch über die Planung.' };
     signups.delete(String(a.signup));
+    return { ok: true };
+  }
+  if (a.type === 'rename') {
+    // Eigenen Namen nachträglich ändern: an allen eigenen Eintragungen und Antworten.
+    const name = cleanName(a.name);
+    if (!name) return { ok: false, error: 'Bitte einen Namen angeben.' };
+    const signups = doc.getMap<Signup>('signups');
+    for (const [k, x] of [...signups.entries()]) if (x && pids.includes(x.pid) && x.name !== name) signups.set(k, { ...x, name });
+    const votes = doc.getMap<Vote>('votes');
+    for (const [k, v] of [...votes.entries()]) if (v && pids.includes(v.pid) && v.name !== name) votes.set(k, { ...v, name });
     return { ok: true };
   }
   const b = blockMap(doc, String(a.block));
@@ -354,8 +367,11 @@ export function applyAction(doc: Y.Doc, a: PlanActionInput, pids: string[], edit
     if (!task) return { ok: false, error: 'Diese Aufgabe gibt es nicht mehr.' };
     const all = planSignups(doc).filter(s => s.block === block.id);
     const here = all.filter(s => s.task === task.id);
-    // Planer tragen andere ein (eigene Kennung pro Eintrag), da zählt nur der Platz.
-    const mine = editor ? null : all.find(s => pids.includes(s.pid));
+    // Andere eintragen (Planer immer): eigene Kennung pro Eintrag, da zählt nur der Platz.
+    const forOther = editor || a.other === true;
+    const twin = all.find(s => s.name.toLowerCase() === name.toLowerCase());
+    if (twin) return { ok: false, error: `${twin.name} ist in dieser Schicht schon eingetragen.` };
+    const mine = forOther ? null : all.find(s => pids.includes(s.pid));
     if (mine) {
       const other = block.tasks.find(t => t.id === mine.task);
       return { ok: false, error: mine.task === task.id ? 'Du bist hier schon eingetragen.' : `Du bist in dieser Schicht schon eingetragen${other?.name ? ` (${other.name})` : ''}.` };
@@ -363,7 +379,10 @@ export function applyAction(doc: Y.Doc, a: PlanActionInput, pids: string[], edit
     if (here.length >= task.need) return { ok: false, error: 'Gerade hat jemand den letzten Platz genommen.' };
     if (doc.getMap('signups').size >= MAX_SIGNUPS) return { ok: false, error: 'Der Plan ist voll.' };
     const id = rid();
-    doc.getMap<Signup>('signups').set(id, { id, block: block.id, task: task.id, name, pid, at: Date.now() });
+    const entry: Signup = forOther && !editor
+      ? { id, block: block.id, task: task.id, name, pid: `o${rid()}`, at: Date.now(), by: pid }
+      : { id, block: block.id, task: task.id, name, pid, at: Date.now() };
+    doc.getMap<Signup>('signups').set(id, entry);
     return { ok: true, id };
   }
 

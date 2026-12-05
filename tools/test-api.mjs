@@ -553,9 +553,21 @@ if (!LIVE && vars.DEV_LOGIN === '1') {
   ok(r.status === 409, 'Fremde können niemanden austragen');
   r = await act({ type: 'unsign', signup: mine.id, token: tok(winner) });
   ok(r.ok, 'Austragen mit eigenem Schlüssel');
+  r = await act({ type: 'signup', block: shift.id, task: grill.id, name: 'Oma Erna', other: true, token: tok(1) });
+  ok(r.ok, 'Jemand anderen eintragen (auch wenn man selbst schon in der Schicht steht)');
+  r = await act({ type: 'signup', block: shift.id, task: grill.id, name: 'oma erna', other: true, token: tok(2) });
+  ok(r.status === 409, 'Derselbe Name nicht zweimal in einer Schicht');
+  d = await j(await fetch(`${BASE}/api/plans/${planId}`));
+  const erna = d.shifts[0].tasks[1].signups.find(x => x.name === 'Oma Erna');
+  ok((await act({ type: 'unsign', signup: erna.id, token: tok(3) })).status === 409, 'Fremde tragen eingetragene Andere nicht aus');
+  ok((await act({ type: 'unsign', signup: erna.id, token: tok(1) })).ok, 'Wer jemanden eingetragen hat, kann ihn austragen');
   r = await act({ type: 'vote', block: poll.id, name: 'Anna', picks: { [poll.options[0].id]: 1, [poll.options[1].id]: 2 }, token: tok(1) });
   d = await j(await fetch(`${BASE}/api/plans/${planId}`));
   ok(r.ok && d.polls[0].options[0].yes[0] === 'Anna' && d.polls[0].options[1].maybe[0] === 'Anna', 'Abstimmen mit ja und vielleicht');
+  await act({ type: 'signup', block: shift.id, task: grill.id, name: 'Anna', token: tok(1) });
+  r = await act({ type: 'rename', name: 'Anna B.', token: tok(1) });
+  d = await j(await fetch(`${BASE}/api/plans/${planId}`));
+  ok(r.ok && d.polls[0].options[0].yes[0] === 'Anna B.' && d.shifts[0].tasks[1].signups.some(x => x.name === 'Anna B.'), 'Eigenen Namen ändern: Eintragung und Antwort');
 
   const patch = (ops, key = planKey) => fetch(`${BASE}/api/plans/${planId}`, { method: 'PATCH', headers: { 'x-edit-key': key, 'content-type': 'application/json' }, body: JSON.stringify({ ops }) });
   r = await patch([{ op: 'set_plan', title: 'x' }], 'falsch');

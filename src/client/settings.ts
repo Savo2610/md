@@ -72,7 +72,7 @@ export function settingsDialog() {
     openPref,
     v => (v === 'last' ? store.del('md:open') : store.set('md:open', v)));
 
-  const name = el('input', { type: 'text', class: 'set-input', value: store.get('md:name') || '', placeholder: writerName() || 'Gast', maxlength: '30', 'aria-label': 'Dein Name' }) as HTMLInputElement;
+  const name = el('input', { type: 'text', class: 'set-input', value: store.get('md:name') || '', placeholder: writerName() || 'Gast', maxlength: '60', 'aria-label': 'Dein Name' }) as HTMLInputElement;
   name.addEventListener('change', () => {
     const v = name.value.trim().slice(0, 30);
     if (v) store.set('md:name', v); else store.del('md:name');
@@ -89,7 +89,7 @@ export function settingsDialog() {
   dialog('Einstellungen', el('div', { class: 'settings' },
     el('div', { class: 'set-row' }, el('span', {}, 'Darstellung'), theme),
     el('div', { class: 'set-row' }, el('span', {}, 'Beim Öffnen', el('small', {}, 'Für Dokumente, die du bearbeiten darfst')), open),
-    el('div', { class: 'set-row' }, el('span', {}, 'Dein Name', el('small', {}, 'Beim gemeinsamen Schreiben')), name),
+    el('div', { class: 'set-row' }, el('span', {}, 'Dein Name', el('small', {}, 'Beim gemeinsamen Schreiben und im Dienstplan')), name),
     el('label', { class: 'set-row', for: 'set-spell' }, el('span', {}, 'Rechtschreibprüfung beim Schreiben'), spell),
   ));
 }
