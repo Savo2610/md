@@ -1578,3 +1578,41 @@ body.is-plan #bar { background: var(--bg); backdrop-filter: none; -webkit-backdr
   body.plan-printing .pl-print { display: block; }
 }
 
+
+/* Dienstplan: Tippfelder für Uhrzeit und Datum, Auswahl über das Symbol */
+.pl-tf-wrap { position: relative; display: inline-flex; align-items: center; border: 1px solid var(--line); border-radius: 5px; background: var(--bg); min-height: 32px; }
+.pl-tf-wrap:focus-within { border-color: var(--accent); }
+.plan.planning .pl-tf-wrap input.pl-tf { width: 4.2em; margin: 0; border: 0; padding: 4px 2px 4px 8px; font-size: 15px; font-variant-numeric: tabular-nums; background: none; }
+.plan.planning .pl-tf-wrap input.pl-df { width: 6.6em; }
+.plan.planning .pl-tf-wrap input.pl-tf:hover, .plan.planning .pl-tf-wrap input.pl-tf:focus { border: 0; background: none; }
+.pl-tf-wrap .pl-tf-btn { width: 26px; height: 28px; }
+.pl-picker { position: absolute; left: 0; bottom: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; border: 0; padding: 0; }
+.pl-night { margin-left: 6px; font-size: .85em; color: var(--muted); }
+.pl-when-edit .pl-night { margin-left: 2px; font-size: 13.5px; }
+
+/* Nach Aufgabe: Zeiten als schmale Karten */
+.pl-slot-card { padding: 10px 14px; }
+.pl-slot-head { display: flex; align-items: baseline; gap: 4px 10px; flex-wrap: wrap; margin-bottom: 8px; font-size: 15px; }
+.pl-slot-day { font-weight: 700; }
+.pl-slot-title { color: var(--muted); font-size: 14px; }
+.pl-slot-head .pl-count { margin-left: auto; }
+.pl-slot-card.full .pl-count { color: var(--success); }
+.pl-slot-edit .pl-task-line { align-items: flex-start; }
+.pl-slot-edit .pl-when-edit { margin: 0; flex: 1; }
+.pl-slot-edit .pl-people { align-items: center; }
+.pl-slot-edit .pl-stepper { margin-right: 4px; }
+
+/* Umfrage: für wen man abstimmt */
+.pl-voters { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; }
+.pl-voter { appearance: none; border: 1px solid var(--line); background: none; border-radius: 5px; padding: 3px 9px; font-size: 13.5px; color: var(--fg-soft); cursor: pointer; }
+.pl-voter:hover { background: var(--soft); }
+.pl-voter.on { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); color: var(--fg); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.pl-voter.add { border-style: dashed; color: var(--muted); }
+.pl-voters .pl-legend { margin: 0 0 0 auto; }
+
+/* Druck nach Aufgabe: Zeilen einer Aufgabe wie eine Tabelle */
+.pl-print .pp-row { padding-bottom: 0; }
+.pl-print .pp-row.last { padding-bottom: .55em; }
+.pl-print .pp-row.cont .pp-shift td { border-top: 0; }
+.pl-print .pp-when { width: 46%; color: #000; font-variant-numeric: tabular-nums; }
+.pl-print .pp-nw { white-space: nowrap; }

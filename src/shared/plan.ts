@@ -33,7 +33,8 @@ const MAX_TITLE = 120;
 const MAX_NOTE = 2000;
 const MAX_INFO = 8000;
 
-export interface PlanMeta { title: string; info: string; place: string; closed: boolean }
+/** group: Ansicht nach Zeit (Tage, Schichten) oder nach Aufgabe (Grill mit seinen Zeiten, dann Theke …). */
+export interface PlanMeta { title: string; info: string; place: string; closed: boolean; group: 'time' | 'task' }
 export interface PlanTask { id: string; name: string; need: number; at: number }
 export interface PlanOption { id: string; label: string; at: number }
 interface BlockBase { id: string; title: string; note: string; at: number }
@@ -44,7 +45,8 @@ export type PlanBlock = PlanShift | PlanPoll;
 export interface Signup { id: string; block: string; task: string; name: string; pid: string; at: number; by?: string }
 /** 1 = ja, 2 = vielleicht */
 export type Pick = 1 | 2;
-export interface Vote { block: string; pid: string; name: string; at: number; picks: Record<string, Pick> }
+/** `by`: wer für jemand anderen abgestimmt hat (pid); darf diese Antwort ändern. */
+export interface Vote { block: string; pid: string; name: string; at: number; picks: Record<string, Pick>; by?: string }
 
 // ── Werte prüfen ────────────────────────────────────────────────────────────
 
@@ -71,7 +73,7 @@ const str = (m: Y.Map<unknown>, k: string) => String(m.get(k) ?? '');
 
 export function planMeta(doc: Y.Doc): PlanMeta {
   const m = doc.getMap<unknown>('meta');
-  return { title: str(m, 'title'), info: str(m, 'info'), place: str(m, 'place'), closed: m.get('closed') === true };
+  return { title: str(m, 'title'), info: str(m, 'info'), place: str(m, 'place'), closed: m.get('closed') === true, group: m.get('group') === 'task' ? 'task' : 'time' };
 }
 
 function readTasks(b: Y.Map<unknown>): PlanTask[] {
@@ -98,6 +100,19 @@ export function readBlock(id: string, b: Y.Map<unknown>): PlanBlock {
   return { ...base, type: 'shift', date: str(b, 'date'), start: str(b, 'start'), end: str(b, 'end'), tasks: readTasks(b) };
 }
 
+/**
+ * Das Datum einer Schicht ist der Veranstaltungstag, nicht der Kalendertag:
+ * Was vor 5 Uhr beginnt, gehört zur Nacht davor (0:30–3:00 nach 22:00–0:30).
+ */
+export const NIGHT_UNTIL = '05:00';
+export const isNight = (start: string) => !!start && start < NIGHT_UNTIL;
+
+/** Sortierschlüssel einer Schicht: Tag, dann Beginn (nachts nach 23:59). */
+export function shiftKey(s: { date: string; start: string }): string {
+  const t = !s.start ? '99:99' : isNight(s.start) ? `${Number(s.start.slice(0, 2)) + 24}${s.start.slice(2)}` : s.start;
+  return `${s.date || '9999-99-99'} ${t}`;
+}
+
 /** Umfragen in der Reihenfolge des Anlegens, dann Schichten nach Datum und Uhrzeit. */
 export function planBlocks(doc: Y.Doc): PlanBlock[] {
   const list = [...doc.getMap<Y.Map<unknown>>('blocks').entries()]
@@ -106,7 +121,7 @@ export function planBlocks(doc: Y.Doc): PlanBlock[] {
   return list.sort((a, b) => {
     if (a.type !== b.type) return a.type === 'poll' ? -1 : 1;
     if (a.type === 'shift' && b.type === 'shift') {
-      const ka = `${a.date || '9999'} ${a.start || '99'}`, kb = `${b.date || '9999'} ${b.start || '99'}`;
+      const ka = shiftKey(a), kb = shiftKey(b);
       if (ka !== kb) return ka < kb ? -1 : 1;
     }
     return a.at - b.at || a.id.localeCompare(b.id);
@@ -114,6 +129,27 @@ export function planBlocks(doc: Y.Doc): PlanBlock[] {
 }
 
 export const planShifts = (doc: Y.Doc) => planBlocks(doc).filter((b): b is PlanShift => b.type === 'shift');
+
+export interface TaskGroup { key: string; name: string; slots: { shift: PlanShift; task: PlanTask }[] }
+
+/**
+ * Ansicht nach Aufgabe: jede Aufgabe (gleicher Name) mit ihren Zeiten, so
+ * können Kasse und Grill unterschiedlich lange Schichten haben. Reihenfolge
+ * der Aufgaben: wie angelegt.
+ */
+export function taskGroups(doc: Y.Doc): TaskGroup[] {
+  const groups = new Map<string, TaskGroup & { at: number }>();
+  for (const shift of planShifts(doc)) {
+    for (const task of shift.tasks) {
+      const key = task.name.trim().toLowerCase();
+      const g = groups.get(key) ?? { key, name: task.name.trim(), slots: [], at: task.at };
+      g.slots.push({ shift, task });
+      g.at = Math.min(g.at, task.at);
+      groups.set(key, g);
+    }
+  }
+  return [...groups.values()].sort((a, b) => a.at - b.at);
+}
 export const planPolls = (doc: Y.Doc) => planBlocks(doc).filter((b): b is PlanPoll => b.type === 'poll');
 
 export function planSignups(doc: Y.Doc): Signup[] {
@@ -316,6 +352,7 @@ export function setMeta(doc: Y.Doc, fields: Record<string, unknown>) {
   if (fields.info !== undefined) m.set('info', cleanText(fields.info, MAX_INFO));
   if (fields.place !== undefined) m.set('place', cleanLine(fields.place, MAX_TITLE));
   if (fields.closed !== undefined) m.set('closed', fields.closed === true);
+  if (fields.group !== undefined) m.set('group', fields.group === 'task' ? 'task' : 'time');
 }
 
 // ── Eintragen und Abstimmen (nur auf dem Server) ────────────────────────────
@@ -324,7 +361,7 @@ export type PlanActionInput =
   | { type: 'signup'; block: string; task: string; name: string; other?: boolean }
   | { type: 'unsign'; signup: string }
   | { type: 'rename'; name: string }
-  | { type: 'vote'; block: string; name: string; picks: Record<string, unknown> };
+  | { type: 'vote'; block: string; name: string; picks: Record<string, unknown>; other?: boolean; target?: string };
 
 /**
  * Prüft und führt eine Aktion aus. `pids`: Kennungen, die die Person
@@ -395,6 +432,23 @@ export function applyAction(doc: Y.Doc, a: PlanActionInput, pids: string[], edit
   }
   if (!block.multi && Object.values(picks).filter(v => v === 1).length > 1) return { ok: false, error: 'Hier geht nur eine Antwort.' };
   const votes = doc.getMap<Vote>('votes');
+  // Für jemand anderen: neue Antwort mit eigener Kennung, oder eine schon
+  // angelegte (target) ändern – das darf, wer sie angelegt hat.
+  if (a.target || a.other) {
+    let vpid = `o${rid()}`, by = pid;
+    if (a.target) {
+      const old = votes.get(`${block.id}|${a.target}`);
+      if (!old) return { ok: false, error: 'Diese Antwort gibt es nicht mehr.' };
+      if (!editor && !pids.includes(old.pid) && !(old.by && pids.includes(old.by))) return { ok: false, error: 'Diese Antwort kann nur ändern, wer sie eingetragen hat.' };
+      vpid = old.pid; by = old.by || pid;
+    } else if ([...votes.values()].some(v => v?.block === block.id && v.name.toLowerCase() === name.toLowerCase())) {
+      return { ok: false, error: `${name} hat hier schon geantwortet.` };
+    }
+    const key = `${block.id}|${vpid}`;
+    if (!Object.keys(picks).length) votes.delete(key);
+    else votes.set(key, { block: block.id, pid: vpid, name, at: votes.get(key)?.at || Date.now(), picks, by });
+    return { ok: true, id: vpid };
+  }
   const key = `${block.id}|${pid}`;
   // Alte Antworten derselben Person unter anderer Kennung (vor dem Anmelden) ersetzen.
   for (const p of pids.slice(1)) votes.delete(`${block.id}|${p}`);
@@ -544,17 +598,32 @@ export function planMarkdown(doc: Y.Doc): string {
     }
   }
   const byTask = signupsByTask(doc);
+  const people = (s: PlanShift, t: PlanTask) => {
+    const who = (byTask.get(`${s.id}|${t.id}`) || []).map(x => x.name);
+    return `(${who.length}/${t.need})${who.length ? `: ${who.join(', ')}` : ''}`;
+  };
+  const when = (s: PlanShift) => [timeRange(s), isNight(s.start) ? '(nachts)' : ''].filter(Boolean).join(' ');
+  if (meta.group === 'task') {
+    // Nach Aufgabe: jede Aufgabe mit ihren Zeiten.
+    for (const g of taskGroups(doc)) {
+      lines.push('', `## ${oneLine(g.name) || 'Ohne Aufgabe'}`, '');
+      for (const { shift, task } of g.slots) {
+        const label = [shift.date ? dayLabel(shift.date) : '', when(shift), shift.title ? `– ${oneLine(shift.title)}` : ''].filter(Boolean).join(' ');
+        lines.push(`- ${label || 'Ohne Zeit'} ${people(shift, task)}`);
+      }
+    }
+    return lines.join('\n') + '\n';
+  }
   let day: string | null = null;
   for (const s of planShifts(doc)) {
     if (s.date !== day) { day = s.date; lines.push('', `## ${dayLabel(s.date, true)}`); }
-    const time = timeRange(s);
+    const time = when(s);
     lines.push('', `### ${[oneLine(s.title) || 'Schicht', time].filter(Boolean).join(' · ')}`);
     if (s.note.trim()) lines.push('', s.note.trim());
     lines.push('');
     for (const t of s.tasks) {
-      const who = (byTask.get(`${s.id}|${t.id}`) || []).map(x => x.name);
       const label = oneLine(t.name) || (s.tasks.length > 1 ? 'Aufgabe' : 'Plätze');
-      lines.push(`- ${label} (${who.length}/${t.need})${who.length ? `: ${who.join(', ')}` : ''}`);
+      lines.push(`- ${label} ${people(s, t)}`);
     }
   }
   return lines.join('\n') + '\n';

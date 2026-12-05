@@ -17,9 +17,9 @@ import { $, el, store, dialog, ask, recent, menu, ago, type MenuItem } from './u
 import { account, accountItems } from './account';
 import { toolMenu, NEW } from './nav';
 import {
-  addOption, addPoll, addShift, addTask, cleanName, dayLabel, duplicateShift, duration, minutes, planBlocks, planMarkdown, planMeta,
-  removeBlock, removeOption, removeTask, setMeta, signupsByTask, timeRange, updateBlock, updateOption, updateTask, votesOf,
-  MAX_NEED, type PlanPoll, type PlanShift, type Pick, type Signup,
+  addOption, addPoll, addShift, addTask, cleanDate, cleanName, cleanTime, dayLabel, duplicateShift, duration, isNight, minutes, planBlocks, planMarkdown, planMeta,
+  removeBlock, removeOption, removeTask, setMeta, signupsByTask, taskGroups, timeRange, updateBlock, updateOption, updateTask, votesOf,
+  MAX_NEED, type PlanPoll, type PlanShift, type PlanTask, type Pick, type Signup, type TaskGroup,
 } from '../shared/plan';
 import type { EditorStatus, Peer } from './editor';
 
@@ -61,6 +61,8 @@ const ICON = {
   plus: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9"/></svg>',
   minus: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8h9"/></svg>',
   more: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8h.01M8 8h.01M12.5 8h.01"/></svg>',
+  clock: '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3l2 1.5"/></svg>',
+  calendar: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.5h10v8.5H3z M3 7h10 M5.5 3v3 M10.5 3v3"/></svg>',
   pin: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 14s4.5-4.2 4.5-7.5a4.5 4.5 0 0 0-9 0C3.5 9.8 8 14 8 14z"/><circle cx="8" cy="6.5" r="1.5"/></svg>',
 };
 
@@ -102,12 +104,83 @@ function addMinutes(time: string, min: number): string {
   return `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`;
 }
 
-function nextDay(date: string): string {
+/** Kurzes Datum für Listen: „Sa 12.12.“ */
+const shortDay = (date: string) => {
   if (!date) return '';
+  const wd = new Date(`${date}T12:00:00Z`).toLocaleDateString('de-DE', { weekday: 'short', timeZone: 'UTC' }).replace(/\.$/, '');
+  return `${wd} ${date.slice(8, 10)}.${date.slice(5, 7)}.`;
+};
+
+/** Am Handy die Auswahl des Telefons (Rädchen, Kalender), am Rechner Tippen. */
+const touch = () => matchMedia('(pointer: coarse)').matches;
+
+/**
+ * Uhrzeit aus Getipptem: „9“ → 09:00, „930“ → 09:30, „1230“ → 12:30,
+ * „12:3“ → 12:30. Leer bleibt leer, Unsinn gibt null.
+ */
+export function parseTime(raw: string): string | null {
+  const t = raw.trim();
+  if (!t) return '';
+  let h: string, m: string;
+  const sep = /^(\d{1,2})\D+(\d{0,2})$/.exec(t);
+  if (sep) { h = sep[1]; m = sep[2].padEnd(2, '0'); }
+  else {
+    const d = t.replace(/\D/g, '');
+    if (!d || d.length > 4) return null;
+    if (d.length <= 2) { h = d; m = '00'; } else { h = d.slice(0, d.length - 2); m = d.slice(-2); }
+  }
+  return cleanTime(`${h}:${m}`) || null;
+}
+
+/**
+ * Datum aus Getipptem: „12.12.“, „1212“, „12.12.26“, „12122026“. Ohne Jahr:
+ * das Jahr von `base` (bzw. heute), liegt es dann weit zurück, das nächste.
+ */
+export function parseDate(raw: string, base = ''): string | null {
+  const t = raw.trim();
+  if (!t) return '';
+  let parts = t.split(/\D+/).filter(Boolean);
+  if (parts.length === 1) {
+    const d = parts[0];
+    if (d.length <= 2) parts = [d];
+    else if (d.length <= 4) parts = d.length === 3 ? [d.slice(0, 1), d.slice(1)] : [d.slice(0, 2), d.slice(2)];
+    else if (d.length === 6 || d.length === 8) parts = [d.slice(0, 2), d.slice(2, 4), d.slice(4)];
+    else return null;
+  }
+  const ref = base || today();
+  const day = Number(parts[0]);
+  const month = parts[1] ? Number(parts[1]) : Number(ref.slice(5, 7));
+  let year = parts[2] ? Number(parts[2].length === 2 ? `20${parts[2]}` : parts[2]) : Number(ref.slice(0, 4));
+  const iso = (y: number) => `${y}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  if (!parts[2] && !base && iso(year) < addDays(today(), -60)) year++;
+  const out = iso(year);
+  const check = new Date(`${out}T12:00:00Z`);
+  if (!cleanDate(out) || check.getUTCDate() !== day || check.getUTCMonth() + 1 !== month) return null;
+  return out;
+}
+
+function addDays(date: string, n: number): string {
   const d = new Date(`${date}T12:00:00Z`);
-  d.setUTCDate(d.getUTCDate() + 1);
+  d.setUTCDate(d.getUTCDate() + n);
   return d.toISOString().slice(0, 10);
 }
+
+/**
+ * Tippfeld wie ein Zahlenschloss: Reinklicken markiert alles, und steht schon
+ * ein fertiger Wert drin, fängt die erste Ziffer neu an (statt anzuhängen).
+ */
+function freshTyping(i: HTMLInputElement, complete: RegExp) {
+  let clicked = false;
+  i.addEventListener('mousedown', () => { clicked = document.activeElement !== i; });
+  i.addEventListener('focus', () => i.select());
+  // Sonst hebt das Loslassen der Maus die Markierung wieder auf.
+  i.addEventListener('mouseup', e => { if (clicked) { e.preventDefault(); i.select(); clicked = false; } });
+  i.addEventListener('keydown', e => {
+    if (/^\d$/.test(e.key) && complete.test(i.value) && i.selectionStart === i.selectionEnd) i.value = '';
+  });
+}
+
+const showDate = (iso: string) => (iso ? `${iso.slice(8, 10)}.${iso.slice(5, 7)}.${iso.slice(0, 4)}` : '');
 
 /** „Schicht 3“ → „Schicht 4“, sonst derselbe Titel. */
 const nextTitle = (t: string) => t.replace(/(\d+)(\D*)$/, (_, n, rest) => `${Number(n) + 1}${rest}`);
@@ -316,9 +389,9 @@ export function mountPlan(o: PlanOptions): PlanHandle {
   }
 
   /** Eintragen, Austragen, Abstimmen: geht über den Server (der prüft freie Plätze). */
-  async function act(body: Record<string, unknown>, key: string, asPlanner = false): Promise<boolean> {
-    if (!created) return false;
-    if (!navigator.onLine) { o.toast('Offline. Eintragen geht nur mit Verbindung.'); return false; }
+  async function act(body: Record<string, unknown>, key: string, asPlanner = false): Promise<Record<string, unknown> | null> {
+    if (!created) return null;
+    if (!navigator.onLine) { o.toast('Offline. Eintragen geht nur mit Verbindung.'); return null; }
     busy.add(key);
     render();
     try {
@@ -328,11 +401,11 @@ export function mountPlan(o: PlanOptions): PlanHandle {
         body: JSON.stringify({ ...body, token: myToken }),
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) { o.toast(data.error || 'Ging nicht.'); return false; }
-      return true;
+      if (!res.ok) { o.toast(data.error || 'Ging nicht.'); return null; }
+      return data;
     } catch {
       o.toast('Keine Verbindung.');
-      return false;
+      return null;
     } finally {
       busy.delete(key);
       render();
@@ -386,9 +459,20 @@ export function mountPlan(o: PlanOptions): PlanHandle {
     });
   }
 
+  /** Umfrage: für wen man gerade abstimmt (fehlt: für sich selbst). pid fehlt, solange die Antwort neu ist. */
+  const proxy = new Map<string, { name: string; pid?: string }>();
+  const voterKey = (p: PlanPoll) => { const x = proxy.get(p.id); return x ? x.pid || `new:${x.name}` : 'me'; };
+  const currentVote = (p: PlanPoll) => {
+    const x = proxy.get(p.id);
+    if (!x) return myVote(p);
+    return x.pid ? votesOf(ydoc, p.id).find(v => v.pid === x.pid) : undefined;
+  };
+
   function vote(anchor: HTMLElement, p: PlanPoll, option: string) {
-    withName(anchor, async name => {
-      const cur = localPicks.get(p.id)?.picks ?? myVote(p)?.picks ?? {};
+    const x = proxy.get(p.id);
+    const go = async (name: string) => {
+      const lk = `${p.id}|${voterKey(p)}`;
+      const cur = localPicks.get(lk)?.picks ?? currentVote(p)?.picks ?? {};
       const next: Record<string, Pick> = { ...cur };
       // Antippen schaltet weiter: nichts → ja → (vielleicht →) nichts.
       const now = cur[option];
@@ -396,14 +480,22 @@ export function mountPlan(o: PlanOptions): PlanHandle {
       else if (now === 1 && p.maybe) next[option] = 2;
       else delete next[option];
       if (!p.multi && next[option] === 1) for (const k of Object.keys(next)) if (k !== option && next[k] === 1) delete next[k];
-      const entry = { picks: next, n: (localPicks.get(p.id)?.n ?? 0) + 1 };
-      localPicks.set(p.id, entry);
+      const entry = { picks: next, n: (localPicks.get(lk)?.n ?? 0) + 1 };
+      localPicks.set(lk, entry);
       render();
-      const ok = await act({ type: 'vote', block: p.id, name, picks: next }, `v:${p.id}`);
-      const latest = localPicks.get(p.id);
-      if (latest && (latest.n === entry.n || !ok)) localPicks.delete(p.id);
+      // Für jemand anderen: erst neu anlegen, danach diese Antwort ändern (falls es sie noch gibt).
+      const exists = x?.pid && votesOf(ydoc, p.id).some(v => v.pid === x.pid);
+      const extra = !x ? {} : exists ? { target: x.pid } : { other: true };
+      const res = await act({ type: 'vote', block: p.id, name, picks: next, ...extra }, `v:${p.id}`);
+      if (x && res && typeof res.id === 'string') {
+        x.pid = res.id;
+        localPicks.delete(lk);
+      }
+      const latest = localPicks.get(lk);
+      if (latest && (latest.n === entry.n || !res)) localPicks.delete(lk);
       render();
-    });
+    };
+    if (x) go(x.name); else withName(anchor, go);
   }
 
   const isMine = (pid: string) => myPids.includes(pid);
@@ -433,6 +525,8 @@ export function mountPlan(o: PlanOptions): PlanHandle {
     requestAnimationFrame(() => { renderQueued = false; if (pointerDown) deferred = true; else render(); });
   }
 
+  let rendering = false;
+
   /** Neu zeichnen, ohne dem Tippenden Fokus und Cursor zu nehmen. */
   function render() {
     if (destroyed) return;
@@ -444,6 +538,8 @@ export function mountPlan(o: PlanOptions): PlanHandle {
     const meta = planMeta(ydoc);
     o.onTitle(meta.title);
     root.classList.toggle('planning', planning());
+    // Beim Ersetzen meldet der Browser „Feld verlassen“: das zählt nicht.
+    rendering = true;
     root.replaceChildren(header(meta), ...body(meta));
 
     if (focusKey) {
@@ -455,6 +551,7 @@ export function mountPlan(o: PlanOptions): PlanHandle {
         }
       }
     }
+    rendering = false;
     if (Math.abs(window.scrollY - scrollY) > 1) window.scrollTo(0, scrollY);
   }
 
@@ -508,6 +605,7 @@ export function mountPlan(o: PlanOptions): PlanHandle {
     const shifts = blocks.filter((b): b is PlanShift => b.type === 'shift');
     const polls = blocks.filter((b): b is PlanPoll => b.type === 'poll');
     const now = today();
+    const byGroup = meta.group === 'task';
 
     if (!planning()) {
       // Überblick und Filter.
@@ -540,27 +638,44 @@ export function mountPlan(o: PlanOptions): PlanHandle {
       for (const p of polls) out.push(planning() ? pollEditor(p) : pollCard(p));
     }
 
-    // Schichten nach Tagen.
-    let day: string | null = null;
     let shown = 0;
-    for (const s of shifts) {
-      const free = s.tasks.some(t => (byTask.get(`${s.id}|${t.id}`)?.length || 0) < t.need);
-      const mine = s.tasks.some(t => byTask.get(`${s.id}|${t.id}`)?.some(x => isMine(x.pid)));
-      const past = !!s.date && s.date < now;
-      if (!planning() && filter === 'free' && (!free || past)) continue;
-      if (!planning() && filter === 'mine' && !mine) continue;
-      if (s.date !== day) {
-        day = s.date;
-        out.push(el('h2', { class: `pl-day${past ? ' past' : ''}` }, dayLabel(s.date, !!s.date && s.date.slice(0, 4) !== now.slice(0, 4))));
+    if (byGroup) {
+      // Nach Aufgabe: Grill mit seinen Zeiten, dann Theke …
+      for (const g of taskGroups(ydoc)) {
+        if (planning()) { out.push(groupEditor(g, byTask)); shown++; continue; }
+        const slots = g.slots.filter(({ shift, task }) => {
+          const list = byTask.get(`${shift.id}|${task.id}`) || [];
+          const past = !!shift.date && shift.date < now;
+          if (filter === 'free') return list.length < task.need && !past;
+          if (filter === 'mine') return list.some(x => isMine(x.pid));
+          return true;
+        });
+        if (!slots.length) continue;
+        out.push(el('h2', { class: 'pl-day' }, g.name || 'Ohne Aufgabe'));
+        for (const { shift, task } of slots) { out.push(slotCard(shift, task, byTask, !!shift.date && shift.date < now)); shown++; }
       }
-      out.push(planning() ? shiftEditor(s, byTask) : shiftCard(s, byTask, past));
-      shown++;
+    } else {
+      // Nach Zeit: Tage, darin die Schichten.
+      let day: string | null = null;
+      for (const s of shifts) {
+        const free = s.tasks.some(t => (byTask.get(`${s.id}|${t.id}`)?.length || 0) < t.need);
+        const mine = s.tasks.some(t => byTask.get(`${s.id}|${t.id}`)?.some(x => isMine(x.pid)));
+        const past = !!s.date && s.date < now;
+        if (!planning() && filter === 'free' && (!free || past)) continue;
+        if (!planning() && filter === 'mine' && !mine) continue;
+        if (s.date !== day) {
+          day = s.date;
+          out.push(el('h2', { class: `pl-day${past ? ' past' : ''}` }, dayLabel(s.date, !!s.date && s.date.slice(0, 4) !== now.slice(0, 4))));
+        }
+        out.push(planning() ? shiftEditor(s, byTask) : shiftCard(s, byTask, past));
+        shown++;
+      }
     }
 
     if (planning()) {
       const add = el('div', { class: 'pl-add' });
-      const addS = el('button', { type: 'button', class: 't boxed' }, '+ Schicht');
-      addS.addEventListener('click', () => newShift(shifts[shifts.length - 1]));
+      const addS = el('button', { type: 'button', class: 't boxed' }, byGroup ? '+ Aufgabe' : '+ Schicht');
+      addS.addEventListener('click', () => (byGroup ? newGroup() : newShift(shifts[shifts.length - 1])));
       const addP = el('button', { type: 'button', class: 't boxed' }, '+ Umfrage');
       addP.addEventListener('click', () => change(() => { const id = addPoll(ydoc, { options: ['', ''] }); focusLater(`${id}:title`); }));
       add.append(addS, addP);
@@ -585,36 +700,93 @@ export function mountPlan(o: PlanOptions): PlanHandle {
       if (!t) return;
       t.focus();
       if (scroll) t.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-      if (t.type === 'time') { try { t.showPicker?.(); } catch { /* nicht überall erlaubt */ } }
+      // Am Handy gleich die Auswahl des Telefons öffnen.
+      if (t.type === 'time' || t.type === 'date') { try { t.showPicker?.(); } catch { /* nicht überall erlaubt */ } }
     }));
   }
+
+  /** Nächste Zeit nach einer Schicht: beginnt, wo sie endet, gleiche Länge. */
+  const following = (last: PlanShift) => {
+    const len = minutes(last.start, last.end);
+    const start = last.end || last.start;
+    return { date: last.date, start, end: len && start ? addMinutes(start, len) : '' };
+  };
 
   /** Neue Schicht: schließt an die letzte an (gleicher Tag, gleiche Länge, gleiche Aufgaben). */
   function newShift(last?: PlanShift) {
     change(() => {
-      let id: string | null;
-      if (last) {
-        const len = minutes(last.start, last.end);
-        const start = last.end || last.start;
-        id = duplicateShift(ydoc, last.id, { title: last.title ? nextTitle(last.title) : '', start, end: len && start ? addMinutes(start, len) : '', note: '' });
-      } else {
-        id = addShift(ydoc, { title: 'Schicht 1', date: today(), need: 1 });
-      }
+      const id = last
+        ? duplicateShift(ydoc, last.id, { title: last.title ? nextTitle(last.title) : '', ...following(last), note: '' })
+        : addShift(ydoc, { title: 'Schicht 1', date: today(), need: 1 });
       if (id) focusLater(`${id}:title`);
     });
   }
 
+  /** Nach Aufgabe: neue Aufgabe (eine erste Schicht mit dieser Aufgabe). */
+  function newGroup() {
+    change(() => {
+      const last = planBlocks(ydoc).filter((b): b is PlanShift => b.type === 'shift')[0];
+      const id = addShift(ydoc, { date: last?.date || today(), tasks: [{ name: '', need: 1 }] });
+      if (id) focusLater('group::name');
+    });
+  }
+
+  /** Nach Aufgabe: weitere Zeit für diese Aufgabe, im Anschluss an die letzte. */
+  function newSlot(g: TaskGroup) {
+    const last = g.slots[g.slots.length - 1];
+    change(() => {
+      const id = addShift(ydoc, { ...(last ? following(last.shift) : { date: today() }), tasks: [{ name: g.name, need: last?.task.need ?? 1 }] });
+      if (id) focusLater(`${id}:start`, false);
+    });
+  }
+
+  // ── Bausteine ─────────────────────────────────────────────────────────────
+
+  /** Eingetragene und freie Plätze einer Aufgabe (zum Eintragen). */
+  function peopleRow(s: PlanShift, t: PlanTask, byTask: Map<string, Signup[]>, mineHere: boolean): HTMLElement {
+    const closed = planMeta(ydoc).closed;
+    const list = byTask.get(`${s.id}|${t.id}`) || [];
+    const people = el('div', { class: 'pl-people' });
+    for (const x of list) {
+      const mine = isMine(x.pid);
+      const added = !!x.by && isMine(x.by);
+      const slot = el('span', { class: `pl-slot${mine ? ' me' : ''}` }, x.name);
+      if ((mine || added) && !closed) slot.append(iconButton(ICON.x, mine ? 'Austragen' : `${x.name} austragen`, () => unsign(x), busy.has(`s:${x.id}`) ? 'busy' : ''));
+      else if (canEdit) slot.append(iconButton(ICON.x, `${x.name} austragen`, () => unsign(x, true), 'quiet'));
+      people.append(slot);
+    }
+    const freeN = t.need - list.length;
+    if (freeN > 0) {
+      const key = `t:${s.id}|${t.id}`;
+      const show = Math.min(freeN, 3);
+      for (let i = 0; i < show; i++) {
+        const label = i === show - 1 && freeN > show ? `frei +${freeN - show + 1}` : 'frei';
+        const b = el('button', { type: 'button', class: 'pl-slot free' }, label);
+        if (closed) b.disabled = true;
+        else {
+          b.title = 'Eintragen';
+          b.disabled = busy.has(key);
+          b.addEventListener('click', () => signup(b, s.id, t.id, mineHere));
+        }
+        people.append(b);
+      }
+    }
+    return people;
+  }
+
+  /** Uhrzeit wie „15:00–17:30“, nachts mit Hinweis (das Datum ist der Veranstaltungstag). */
+  const whenText = (s: PlanShift) => el('span', { class: 'pl-time' }, timeRange(s) || 'Ganztägig', isNight(s.start) ? el('span', { class: 'pl-night' }, 'nachts') : '');
+
   // ── Schicht: Ansicht zum Eintragen ────────────────────────────────────────
 
   function shiftCard(s: PlanShift, byTask: Map<string, Signup[]>, past: boolean): HTMLElement {
-    const closed = planMeta(ydoc).closed;
     let need = 0, have = 0;
     for (const t of s.tasks) { need += t.need; have += Math.min(t.need, byTask.get(`${s.id}|${t.id}`)?.length || 0); }
     const mineHere = s.tasks.some(t => byTask.get(`${s.id}|${t.id}`)?.some(x => isMine(x.pid)));
     const card = el('section', { class: `pl-card pl-shift${have >= need ? ' full' : ''}${mineHere ? ' mine' : ''}${past ? ' past' : ''}` });
     const len = duration(minutes(s.start, s.end));
     card.append(el('div', { class: 'pl-card-head' },
-      el('div', { class: 'pl-when' }, el('span', { class: 'pl-time' }, timeRange(s) || 'Ganztägig'), len ? el('span', { class: 'pl-len' }, len) : ''),
+      el('div', { class: 'pl-when' }, whenText(s), len ? el('span', { class: 'pl-len' }, len) : ''),
       el('h3', {}, s.title || 'Schicht'),
       el('span', { class: 'pl-count', title: `${have} von ${need} Plätzen belegt` }, `${have}/${need}`),
     ));
@@ -622,64 +794,171 @@ export function mountPlan(o: PlanOptions): PlanHandle {
     const single = s.tasks.length === 1 && !s.tasks[0].name;
     const rows = el('div', { class: 'pl-tasks' });
     for (const t of s.tasks) {
-      const list = byTask.get(`${s.id}|${t.id}`) || [];
-      const people = el('div', { class: 'pl-people' });
-      for (const x of list) {
-        const mine = isMine(x.pid);
-        const added = !!x.by && isMine(x.by);
-        const slot = el('span', { class: `pl-slot${mine ? ' me' : ''}` }, x.name);
-        if ((mine || added) && !closed) slot.append(iconButton(ICON.x, mine ? 'Austragen' : `${x.name} austragen`, () => unsign(x), busy.has(`s:${x.id}`) ? 'busy' : ''));
-        else if (canEdit) slot.append(iconButton(ICON.x, `${x.name} austragen`, () => unsign(x, true), 'quiet'));
-        people.append(slot);
-      }
-      const freeN = t.need - list.length;
-      if (freeN > 0) {
-        const key = `t:${s.id}|${t.id}`;
-        const show = Math.min(freeN, 3);
-        for (let i = 0; i < show; i++) {
-          const label = i === show - 1 && freeN > show ? `frei +${freeN - show + 1}` : 'frei';
-          const b = el('button', { type: 'button', class: 'pl-slot free' }, label);
-          if (closed) b.disabled = true;
-          else {
-            b.title = 'Eintragen';
-            b.disabled = busy.has(key);
-            b.addEventListener('click', () => signup(b, s.id, t.id, mineHere));
-          }
-          people.append(b);
-        }
-      }
-      rows.append(el('div', { class: single ? 'pl-task single' : 'pl-task' }, single ? '' : el('span', { class: 'pl-task-name' }, t.name || 'Aufgabe'), people));
+      rows.append(el('div', { class: single ? 'pl-task single' : 'pl-task' }, single ? '' : el('span', { class: 'pl-task-name' }, t.name || 'Aufgabe'), peopleRow(s, t, byTask, mineHere)));
     }
     card.append(rows);
     return card;
   }
 
-  // ── Schicht: Planen ───────────────────────────────────────────────────────
+  /** Nach Aufgabe: eine Zeile pro Zeit (Tag, Uhrzeit, Plätze). */
+  function slotCard(s: PlanShift, t: PlanTask, byTask: Map<string, Signup[]>, past: boolean): HTMLElement {
+    const list = byTask.get(`${s.id}|${t.id}`) || [];
+    const mineHere = s.tasks.some(x => byTask.get(`${s.id}|${x.id}`)?.some(y => isMine(y.pid)));
+    const card = el('section', { class: `pl-card pl-slot-card${list.length >= t.need ? ' full' : ''}${list.some(x => isMine(x.pid)) ? ' mine' : ''}${past ? ' past' : ''}` });
+    card.append(el('div', { class: 'pl-slot-head' },
+      el('span', { class: 'pl-slot-day' }, shortDay(s.date)),
+      whenText(s),
+      s.title ? el('span', { class: 'pl-slot-title' }, s.title) : '',
+      el('span', { class: 'pl-count' }, `${Math.min(list.length, t.need)}/${t.need}`),
+    ), peopleRow(s, t, byTask, mineHere));
+    if (s.note.trim()) card.append(richText(s.note.trim(), 'pl-note'));
+    return card;
+  }
 
-  /** Uhrzeitfeld, oder solange leer ein „+ Uhrzeit“ (ein leeres Feld sähe in Safari schon ausgefüllt aus). */
-  function timeField(s: PlanShift, k: 'start' | 'end'): HTMLElement {
-    const key = `${s.id}:${k}`;
-    if (!s[k] && !opened.has(key)) {
-      const b = el('button', { type: 'button', class: 't pl-add-time' }, k === 'start' ? '+ Uhrzeit' : '+ Ende');
+  // ── Planen: Felder ────────────────────────────────────────────────────────
+
+  /**
+   * Uhrzeit: solange leer ein „+ Uhrzeit“ (ein leeres Feld sähe in Safari
+   * schon ausgefüllt aus). Am Rechner ein Tippfeld („1230“ → 12:30, alles
+   * markiert beim Reinklicken), die Auswahlliste über das Uhr-Symbol; am Handy
+   * das Rädchen des Telefons.
+   */
+  function timeInput(key: string, value: string, write: (v: string) => void, opts: { label: string; add: string; next?: () => void }): HTMLElement {
+    if (!value && !opened.has(key)) {
+      const b = el('button', { type: 'button', class: 't pl-add-time' }, opts.add);
       b.addEventListener('click', () => { opened.add(key); render(); focusLater(key, false); });
       return b;
     }
-    const i = el('input', { type: 'time', value: s[k], 'aria-label': k === 'start' ? 'Beginn' : 'Ende', step: '300' }) as HTMLInputElement;
+    const close = () => { if (opened.delete(key)) scheduleRender(); };
+    if (touch()) {
+      const i = el('input', { type: 'time', value, 'aria-label': opts.label, step: '300' }) as HTMLInputElement;
+      i.dataset.f = key;
+      i.addEventListener('change', () => change(() => write(i.value)));
+      i.addEventListener('blur', () => { if (!rendering && i.isConnected && !i.value) close(); });
+      return i;
+    }
+    const i = el('input', { type: 'text', class: 'pl-tf', value, placeholder: 'hh:mm', inputmode: 'numeric', autocomplete: 'off', 'aria-label': opts.label }) as HTMLInputElement;
     i.dataset.f = key;
-    i.addEventListener('change', () => change(() => updateBlock(ydoc, s.id, k === 'start' && !i.value ? { start: '', end: '' } : { [k]: i.value })));
-    i.addEventListener('blur', () => { if (!i.value && opened.delete(key)) scheduleRender(); });
-    return i;
+    let done = false;
+    const commit = (v: string) => { done = true; change(() => write(v)); };
+    freshTyping(i, /^\d{2}:\d{2}$/);
+    i.addEventListener('focus', () => { done = false; });
+    i.addEventListener('input', () => {
+      // Vier Ziffern: fertig, weiter zum nächsten Feld.
+      const digits = i.value.replace(/\D/g, '');
+      if (digits.length === 4 && !i.value.includes(':')) {
+        const v = parseTime(digits);
+        if (v) { i.value = v; commit(v); opts.next?.(); }
+      }
+    });
+    const finish = () => {
+      if (done && i.value === (parseTime(i.value) ?? '')) return;
+      const v = parseTime(i.value);
+      if (v === null) { i.value = value; o.toast('Uhrzeit bitte als 1230 oder 12:30.'); return; }
+      i.value = v;
+      if (v !== value) commit(v);
+      if (!v) close();
+    };
+    i.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); finish(); opts.next?.(); } if (e.key === 'Escape') { i.value = value; i.blur(); } });
+    // Beim Neuzeichnen verschwindet das Feld kurz: das ist kein Verlassen.
+    i.addEventListener('blur', () => { if (rendering || !i.isConnected) return; finish(); scheduleRender(); });
+    // Auswahl wie bisher, nur auf Wunsch.
+    const picker = el('input', { type: 'time', value, tabindex: '-1', 'aria-hidden': 'true', class: 'pl-picker' }) as HTMLInputElement;
+    picker.addEventListener('change', () => { if (picker.value) { i.value = picker.value; commit(picker.value); } });
+    const btn = iconButton(ICON.clock, 'Uhrzeit auswählen', () => { try { picker.showPicker(); } catch { picker.focus(); } }, 'quiet pl-tf-btn');
+    return el('span', { class: 'pl-tf-wrap' }, i, picker, btn);
+  }
+
+  /** Datum: am Rechner tippen („1212“ → 12.12., Jahr ergänzt), am Handy der Kalender des Telefons. */
+  function dateInput(key: string, value: string, write: (v: string) => void): HTMLElement {
+    if (touch()) {
+      const d = el('input', { type: 'date', value, 'aria-label': 'Datum' }) as HTMLInputElement;
+      d.dataset.f = key;
+      d.addEventListener('change', () => change(() => write(d.value)));
+      return d;
+    }
+    const i = el('input', { type: 'text', class: 'pl-tf pl-df', value: showDate(value), placeholder: 'tt.mm.jjjj', inputmode: 'numeric', autocomplete: 'off', 'aria-label': 'Datum' }) as HTMLInputElement;
+    i.dataset.f = key;
+    freshTyping(i, /^\d{2}\.\d{2}\.\d{4}$/);
+    const finish = () => {
+      const v = parseDate(i.value, value);
+      if (v === null) { i.value = showDate(value); o.toast('Datum bitte als 1212 oder 12.12.2026.'); return; }
+      i.value = showDate(v);
+      if (v !== value && v) change(() => write(v));
+    };
+    i.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); finish(); i.blur(); } if (e.key === 'Escape') { i.value = showDate(value); i.blur(); } });
+    i.addEventListener('blur', () => { if (rendering || !i.isConnected) return; finish(); scheduleRender(); });
+    const picker = el('input', { type: 'date', value, tabindex: '-1', 'aria-hidden': 'true', class: 'pl-picker' }) as HTMLInputElement;
+    picker.addEventListener('change', () => { if (picker.value) { i.value = showDate(picker.value); change(() => write(picker.value)); } });
+    const btn = iconButton(ICON.calendar, 'Datum auswählen', () => { try { picker.showPicker(); } catch { picker.focus(); } }, 'quiet pl-tf-btn');
+    return el('span', { class: 'pl-tf-wrap' }, i, picker, btn);
+  }
+
+  /** Tag, Beginn, Ende einer Schicht; „+ Ende“ erst, wenn es einen Beginn gibt. */
+  function whenEditor(s: PlanShift): HTMLElement {
+    const startKey = `${s.id}:start`, endKey = `${s.id}:end`;
+    const toEnd = () => { if (!s.end) opened.add(endKey); focusLater(endKey, false); };
+    const row = el('div', { class: 'pl-edit-row pl-when-edit' },
+      dateInput(`${s.id}:date`, s.date, v => updateBlock(ydoc, s.id, { date: v })),
+      timeInput(startKey, s.start, v => updateBlock(ydoc, s.id, v ? { start: v } : { start: '', end: '' }), { label: 'Beginn', add: '+ Uhrzeit', next: toEnd }),
+    );
+    if (s.start || opened.has(startKey)) {
+      if (s.end || opened.has(endKey)) row.append(el('span', { class: 'pl-dash' }, '–'));
+      row.append(timeInput(endKey, s.end, v => updateBlock(ydoc, s.id, { end: v }), { label: 'Ende', add: '+ Ende' }));
+    }
+    if (isNight(s.start)) row.append(el('span', { class: 'pl-night' }, 'nachts'));
+    return row;
+  }
+
+  /** Plätze: − Zahl +. Ab 6 einmal der Hinweis auf Umfragen. */
+  let hinted = false;
+  function stepper(s: PlanShift, t: PlanTask): HTMLElement {
+    const set = (n: number) => {
+      if (n > 5 && t.need <= 5 && !hinted) { hinted = true; o.toast('Viele Plätze? Für „Wer kommt mit?“ passt auch eine Umfrage.'); }
+      change(() => updateTask(ydoc, s.id, t.id, { need: n }));
+    };
+    return el('div', { class: 'pl-stepper', title: 'Plätze' },
+      iconButton(ICON.minus, 'Ein Platz weniger', () => set(t.need - 1), t.need <= 1 ? 'off' : ''),
+      el('span', { class: 'pl-need' }, String(t.need)),
+      iconButton(ICON.plus, 'Ein Platz mehr', () => set(t.need + 1), t.need >= MAX_NEED ? 'off' : ''),
+    );
+  }
+
+  /** Eingetragene mit ×, dazu ein Feld „+ Person“ (Planer tragen von Hand ein). */
+  function plannerPeople(s: PlanShift, t: PlanTask, byTask: Map<string, Signup[]>): HTMLElement {
+    const list = byTask.get(`${s.id}|${t.id}`) || [];
+    const people = el('div', { class: 'pl-people' });
+    for (const x of list) people.append(el('span', { class: 'pl-slot' }, x.name, iconButton(ICON.x, `${x.name} austragen`, () => unsign(x, true), 'quiet')));
+    if (list.length < t.need) {
+      const add = el('input', { type: 'text', class: 'pl-add-person', placeholder: '+ Person', 'aria-label': 'Person eintragen', maxlength: '60' }) as HTMLInputElement;
+      add.dataset.f = `${s.id}:${t.id}:add`;
+      add.addEventListener('keydown', async e => {
+        if (e.key !== 'Enter') return;
+        e.preventDefault();
+        const name = cleanName(add.value);
+        if (!name) return;
+        add.value = '';
+        await act({ type: 'signup', block: s.id, task: t.id, name }, `t:${s.id}|${t.id}`, true);
+      });
+      people.append(add);
+    }
+    return people;
   }
 
   function noteField(id: string, note: string): HTMLElement | null {
     if (!note && !opened.has(`${id}:note`)) return null;
     const f = field(`${id}:note`, note, v => updateBlock(ydoc, id, { note: v }), { class: 'pl-note-input', placeholder: 'Notiz', 'aria-label': 'Notiz' }, true);
-    f.addEventListener('blur', () => { if (!f.value.trim() && opened.delete(`${id}:note`)) scheduleRender(); });
+    f.addEventListener('blur', () => { if (!rendering && !f.value.trim() && opened.delete(`${id}:note`)) scheduleRender(); });
     return f;
   }
 
   const noteItem = (id: string, note: string): [string, () => void] | null =>
     note || opened.has(`${id}:note`) ? null : ['Notiz', () => { opened.add(`${id}:note`); render(); focusLater(`${id}:note`, false); }];
+
+  const countSignups = (s: PlanShift, byTask: Map<string, Signup[]>, only?: PlanTask) =>
+    (only ? [only] : s.tasks).reduce((sum, t) => sum + (byTask.get(`${s.id}|${t.id}`)?.length || 0), 0);
+
+  // ── Schicht: Planen ───────────────────────────────────────────────────────
 
   function shiftEditor(s: PlanShift, byTask: Map<string, Signup[]>): HTMLElement {
     const card = el('section', { class: 'pl-card pl-shift editing' });
@@ -688,10 +967,9 @@ export function mountPlan(o: PlanOptions): PlanHandle {
       const note = noteItem(s.id, s.note);
       if (note) items.push(note);
       items.push(
-        ['Duplizieren', () => change(() => { const id = duplicateShift(ydoc, s.id, { title: s.title ? nextTitle(s.title) : '', start: s.end || s.start, end: s.end ? addMinutes(s.end, minutes(s.start, s.end)) : '' }); if (id) focusLater(`${id}:title`); })],
-        ['Am nächsten Tag', () => change(() => { const id = duplicateShift(ydoc, s.id, { date: nextDay(s.date) }); if (id) focusLater(`${id}:title`); })],
+        ['Duplizieren', () => change(() => { const id = duplicateShift(ydoc, s.id, { title: s.title ? nextTitle(s.title) : '', ...following(s) }); if (id) focusLater(`${id}:title`); })],
         ['Löschen', async () => {
-          const n = s.tasks.reduce((sum, t) => sum + (byTask.get(`${s.id}|${t.id}`)?.length || 0), 0);
+          const n = countSignups(s, byTask);
           if (n && !(await ask('Schicht löschen?', `${n === 1 ? 'Eine Person ist' : `${n} Personen sind`} eingetragen.`, 'Löschen'))) return;
           change(() => removeBlock(ydoc, s.id));
         }, 'danger'],
@@ -702,51 +980,29 @@ export function mountPlan(o: PlanOptions): PlanHandle {
       field(`${s.id}:title`, s.title, v => updateBlock(ydoc, s.id, { title: v }), { class: 'pl-h3-input', placeholder: 'Schicht', 'aria-label': 'Name der Schicht', maxlength: '120' }),
       more,
     ));
-    const date = el('input', { type: 'date', value: s.date, 'aria-label': 'Datum' }) as HTMLInputElement;
-    date.dataset.f = `${s.id}:date`;
-    date.addEventListener('change', () => change(() => updateBlock(ydoc, s.id, { date: date.value })));
-    const when = el('div', { class: 'pl-edit-row pl-when-edit' }, date, timeField(s, 'start'));
-    if (s.start) when.append(...(s.end || opened.has(`${s.id}:end`) ? [el('span', { class: 'pl-dash' }, '–')] : []), timeField(s, 'end'));
-    card.append(when);
+    card.append(whenEditor(s));
     const note = noteField(s.id, s.note);
     if (note) card.append(note);
 
     const rows = el('div', { class: 'pl-tasks' });
     for (const t of s.tasks) {
       const list = byTask.get(`${s.id}|${t.id}`) || [];
-      const stepper = el('div', { class: 'pl-stepper', title: 'Plätze' },
-        iconButton(ICON.minus, 'Ein Platz weniger', () => change(() => updateTask(ydoc, s.id, t.id, { need: t.need - 1 })), t.need <= 1 ? 'off' : ''),
-        el('span', { class: 'pl-need' }, String(t.need)),
-        iconButton(ICON.plus, 'Ein Platz mehr', () => change(() => updateTask(ydoc, s.id, t.id, { need: t.need + 1 })), t.need >= MAX_NEED ? 'off' : ''),
-      );
       const remove = s.tasks.length > 1
         ? iconButton(ICON.x, 'Aufgabe entfernen', async () => {
           if (list.length && !(await ask('Aufgabe entfernen?', `${list.length === 1 ? 'Eine Person ist' : `${list.length} Personen sind`} dafür eingetragen.`, 'Entfernen'))) return;
           change(() => removeTask(ydoc, s.id, t.id));
         }, 'quiet')
         : el('span', { class: 'pl-icon-space' });
-      const people = el('div', { class: 'pl-people' });
-      for (const x of list) {
-        people.append(el('span', { class: 'pl-slot' }, x.name, iconButton(ICON.x, `${x.name} austragen`, () => unsign(x, true), 'quiet')));
-      }
-      if (list.length < t.need) {
-        const add = el('input', { type: 'text', class: 'pl-add-person', placeholder: '+ Person', 'aria-label': 'Person eintragen', maxlength: '60' }) as HTMLInputElement;
-        add.dataset.f = `${s.id}:${t.id}:add`;
-        add.addEventListener('keydown', async e => {
-          if (e.key !== 'Enter') return;
-          e.preventDefault();
-          const name = cleanName(add.value);
-          if (!name) return;
-          add.value = '';
-          await act({ type: 'signup', block: s.id, task: t.id, name }, `t:${s.id}|${t.id}`, true);
-        });
-        people.append(add);
-      }
+      const name = field(`${s.id}:${t.id}:name`, t.name, v => updateTask(ydoc, s.id, t.id, { name: v }), { placeholder: s.tasks.length === 1 ? 'Aufgabe (optional)' : 'Aufgabe', 'aria-label': 'Aufgabe', maxlength: '60', enterkeyhint: 'next' });
+      // Enter: gleich die nächste Aufgabe.
+      name.addEventListener('keydown', e => {
+        if ((e as KeyboardEvent).key !== 'Enter' || (e as KeyboardEvent).isComposing) return;
+        e.preventDefault();
+        change(() => { const id = addTask(ydoc, s.id, '', 1); if (id) focusLater(`${s.id}:${id}:name`, false); });
+      });
       rows.append(el('div', { class: 'pl-task editing' },
-        el('div', { class: 'pl-task-line' },
-          field(`${s.id}:${t.id}:name`, t.name, v => updateTask(ydoc, s.id, t.id, { name: v }), { placeholder: s.tasks.length === 1 ? 'Aufgabe (optional)' : 'Aufgabe', 'aria-label': 'Aufgabe', maxlength: '60' }),
-          stepper, remove),
-        people,
+        el('div', { class: 'pl-task-line' }, name, stepper(s, t), remove),
+        plannerPeople(s, t, byTask),
       ));
     }
     const addTaskBtn = el('button', { type: 'button', class: 't pl-add-task' }, '+ Aufgabe');
@@ -756,12 +1012,52 @@ export function mountPlan(o: PlanOptions): PlanHandle {
     return card;
   }
 
+  // ── Nach Aufgabe: Planen ──────────────────────────────────────────────────
+
+  /** Eine Aufgabe mit allen ihren Zeiten; der Name gilt für alle. */
+  function groupEditor(g: TaskGroup, byTask: Map<string, Signup[]>): HTMLElement {
+    const card = el('section', { class: 'pl-card pl-group editing' });
+    const name = field(`group:${g.key}:name`, g.name, v => { for (const { shift, task } of g.slots) updateTask(ydoc, shift.id, task.id, { name: v }); },
+      { class: 'pl-h3-input', placeholder: 'Aufgabe, z. B. Grill', 'aria-label': 'Aufgabe', maxlength: '60' });
+    const more = iconButton(ICON.more, 'Mehr', () => popMenu(more, [['Löschen', async () => {
+      const n = g.slots.reduce((sum, x) => sum + countSignups(x.shift, byTask, x.task), 0);
+      if (n && !(await ask('Aufgabe löschen?', `${n === 1 ? 'Eine Person ist' : `${n} Personen sind`} eingetragen.`, 'Löschen'))) return;
+      change(() => { for (const x of g.slots) removeSlot(x.shift, x.task); });
+    }, 'danger']]));
+    card.append(el('div', { class: 'pl-edit-row' }, name, more));
+    const rows = el('div', { class: 'pl-tasks' });
+    for (const { shift, task } of g.slots) {
+      const del = iconButton(ICON.x, 'Zeit entfernen', async () => {
+        const n = countSignups(shift, byTask, task);
+        if (n && !(await ask('Zeit entfernen?', `${n === 1 ? 'Eine Person ist' : `${n} Personen sind`} eingetragen.`, 'Entfernen'))) return;
+        change(() => removeSlot(shift, task));
+      }, 'quiet');
+      const people = plannerPeople(shift, task, byTask);
+      people.prepend(stepper(shift, task));
+      rows.append(el('div', { class: 'pl-task editing pl-slot-edit' },
+        el('div', { class: 'pl-task-line' }, whenEditor(shift), del),
+        people,
+      ));
+    }
+    const addSlot = el('button', { type: 'button', class: 't pl-add-task' }, '+ Zeit');
+    addSlot.addEventListener('click', () => newSlot(g));
+    rows.append(addSlot);
+    card.append(rows);
+    return card;
+  }
+
+  /** Zeit einer Aufgabe entfernen: die Aufgabe aus der Schicht, die leere Schicht ganz. */
+  function removeSlot(s: PlanShift, t: PlanTask) {
+    if (s.tasks.length <= 1) removeBlock(ydoc, s.id);
+    else removeTask(ydoc, s.id, t.id);
+  }
+
   // ── Umfrage ───────────────────────────────────────────────────────────────
 
   function pollCard(p: PlanPoll): HTMLElement {
     const closed = planMeta(ydoc).closed;
     const votes = votesOf(ydoc, p.id);
-    const mine = localPicks.get(p.id)?.picks ?? myVote(p)?.picks ?? {};
+    const mine = localPicks.get(`${p.id}|${voterKey(p)}`)?.picks ?? currentVote(p)?.picks ?? {};
     const card = el('section', { class: 'pl-card pl-poll' });
     card.append(el('div', { class: 'pl-card-head' },
       el('h3', {}, p.title || 'Umfrage'),
@@ -786,7 +1082,27 @@ export function mountPlan(o: PlanOptions): PlanHandle {
       list.append(el('div', { class: 'pl-opt-row' }, b, names.length ? el('div', { class: 'pl-opt-names' }, names.join(', ')) : ''));
     }
     card.append(list);
-    if (p.maybe && !closed) card.append(el('p', { class: 'pl-legend' }, svgIcon(ICON.check), 'ja', svgIcon(ICON.maybe), 'vielleicht'));
+    if (!closed) {
+      // Für wen: man selbst, schon Hinzugefügte, „+ Name“.
+      const others = votes.filter(v => v.by && isMine(v.by));
+      const x = proxy.get(p.id);
+      const who = el('div', { class: 'pl-voters' });
+      const pick = (label: string, active: boolean, run: () => void) => {
+        const b = el('button', { type: 'button', class: `pl-voter${active ? ' on' : ''}`, 'aria-pressed': String(active) }, label);
+        b.addEventListener('click', run);
+        who.append(b);
+      };
+      if (others.length || x) {
+        pick(myName ? `Du (${myName})` : 'Du', !x, () => { proxy.delete(p.id); render(); });
+        for (const v of others) pick(v.name, x?.pid === v.pid, () => { proxy.set(p.id, { name: v.name, pid: v.pid }); render(); });
+        if (x && !x.pid) pick(x.name, true, () => {});
+      }
+      const add = el('button', { type: 'button', class: 'pl-voter add' }, '+ Name');
+      add.addEventListener('click', () => popForm(add, { value: '', placeholder: 'Name', button: 'Weiter', submit: name => { proxy.set(p.id, { name }); render(); } }));
+      who.append(add);
+      if (p.maybe) who.append(el('span', { class: 'pl-legend' }, svgIcon(ICON.check), 'ja', svgIcon(ICON.maybe), 'vielleicht'));
+      card.append(who);
+    }
     return card;
   }
 
@@ -812,8 +1128,14 @@ export function mountPlan(o: PlanOptions): PlanHandle {
     const list = el('div', { class: 'pl-options' });
     for (const opt of p.options) {
       const n = votes.filter(v => v.picks[opt.id]).length;
+      const label = field(`${p.id}:${opt.id}`, opt.label, v => updateOption(ydoc, p.id, opt.id, v), { placeholder: 'Antwort', 'aria-label': 'Antwort', maxlength: '120', enterkeyhint: 'next' });
+      label.addEventListener('keydown', e => {
+        if ((e as KeyboardEvent).key !== 'Enter' || (e as KeyboardEvent).isComposing) return;
+        e.preventDefault();
+        change(() => { const id = addOption(ydoc, p.id, ''); if (id) focusLater(`${p.id}:${id}`, false); });
+      });
       list.append(el('div', { class: 'pl-task-line' },
-        field(`${p.id}:${opt.id}`, opt.label, v => updateOption(ydoc, p.id, opt.id, v), { placeholder: 'Antwort', 'aria-label': 'Antwort', maxlength: '120' }),
+        label,
         el('span', { class: 'pl-opt-count' }, n ? String(n) : ''),
         iconButton(ICON.x, 'Antwort entfernen', () => change(() => removeOption(ydoc, p.id, opt.id)), 'quiet'),
       ));
@@ -865,7 +1187,30 @@ export function mountPlan(o: PlanOptions): PlanHandle {
     const info = [meta.place, meta.info.trim()].filter(Boolean).join('\n');
     if (info) head.append(richText(info, 'pp-info'));
     const items: HTMLElement[] = [];
-    const shifts = blocks.filter((b): b is PlanShift => b.type === 'shift');
+    const freeLines = (s: PlanShift, t: PlanTask) => {
+      const names = el('td', { class: 'pp-names' });
+      const list = byTask.get(`${s.id}|${t.id}`) || [];
+      list.forEach((x, i) => names.append(...(i ? [', '] : []), el('span', { class: 'pp-name' }, x.name)));
+      for (let i = list.length; i < t.need; i++) names.append(el('span', { class: 'pp-free' }));
+      return names;
+    };
+    if (meta.group === 'task') {
+      // Nach Aufgabe: Überschrift Aufgabe, darunter je Zeit eine Zeile (zusammen eine Tabelle).
+      for (const g of taskGroups(ydoc)) {
+        g.slots.forEach(({ shift, task }, i) => {
+          const item = el('div', { class: `pp-keep pp-row${i ? ' cont' : ''}${i === g.slots.length - 1 ? ' last' : ''}` });
+          if (!i) item.append(el('h2', {}, g.name || 'Ohne Aufgabe'));
+          // Tag und Uhrzeit nicht mitten durchbrechen.
+          const bits = [shortDay(shift.date), timeRange(shift), isNight(shift.start) ? 'nachts' : '', shift.title ? `· ${shift.title}` : ''].filter(Boolean);
+          const when = el('td', { class: 'pp-task pp-when' });
+          bits.forEach((b, k) => when.append(...(k ? [' '] : []), el('span', { class: 'pp-nw' }, b)));
+          if (!bits.length) when.append('Ohne Zeit');
+          item.append(el('table', { class: 'pp-shift' }, el('tbody', {}, el('tr', {}, when, freeLines(shift, task)))));
+          items.push(item);
+        });
+      }
+    }
+    const shifts = meta.group === 'task' ? [] : blocks.filter((b): b is PlanShift => b.type === 'shift');
     // Mehrere Tage: Wochentag auch an jeder Schicht (oben in einer Spalte fehlt sonst der Tag).
     const multiDay = new Set(shifts.map(s => s.date)).size > 1;
     const short = (d: string) => (d ? new Date(`${d}T12:00:00Z`).toLocaleDateString('de-DE', { weekday: 'short', timeZone: 'UTC' }) : '');
@@ -874,17 +1219,11 @@ export function mountPlan(o: PlanOptions): PlanHandle {
       const item = el('div', { class: 'pp-keep' });
       if (s.date !== day) { day = s.date; item.append(el('h2', {}, dayLabel(s.date))); }
       const table = el('table', { class: 'pp-shift' });
-      const title = [[multiDay ? short(s.date) : '', timeRange(s)].filter(Boolean).join(' '), s.title].filter(Boolean).join('  ·  ') || 'Schicht';
+      const title = [[multiDay ? short(s.date) : '', timeRange(s), isNight(s.start) ? 'nachts' : ''].filter(Boolean).join(' '), s.title].filter(Boolean).join('  ·  ') || 'Schicht';
       table.append(el('thead', {}, el('tr', {}, el('th', { colspan: '2' }, title))));
       const tb = el('tbody');
       const single = s.tasks.length === 1 && !s.tasks[0].name;
-      for (const t of s.tasks) {
-        const names = el('td', { class: 'pp-names' });
-        const list = byTask.get(`${s.id}|${t.id}`) || [];
-        list.forEach((x, i) => names.append(...(i ? [', '] : []), el('span', { class: 'pp-name' }, x.name)));
-        for (let i = list.length; i < t.need; i++) names.append(el('span', { class: 'pp-free' }));
-        tb.append(el('tr', {}, el('td', { class: 'pp-task' }, single ? '' : t.name || 'Aufgabe'), names));
-      }
+      for (const t of s.tasks) tb.append(el('tr', {}, el('td', { class: 'pp-task' }, single ? '' : t.name || 'Aufgabe'), freeLines(s, t)));
       table.append(tb);
       item.append(table);
       items.push(item);
@@ -1039,7 +1378,8 @@ export function mountPlan(o: PlanOptions): PlanHandle {
     menuItems() {
       const items: MenuItem[] = [['Drucken (.pdf)', () => print()]];
       if (canEdit && created) {
-        const closed = planMeta(ydoc).closed;
+        const { closed, group } = planMeta(ydoc);
+        items.push([group === 'task' ? 'Nach Zeit ordnen' : 'Nach Aufgaben ordnen', () => change(() => setMeta(ydoc, { group: group === 'task' ? 'time' : 'task' }))]);
         items.push([closed ? 'Eintragen öffnen' : 'Eintragen schließen', () => change(() => setMeta(ydoc, { closed: !closed }))]);
       }
       if (canEdit) items.push([planBlocks(ydoc).length ? 'Mit KI bearbeiten' : 'Mit KI erstellen', () => openAi(!planBlocks(ydoc).length)]);

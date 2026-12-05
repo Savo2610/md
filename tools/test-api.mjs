@@ -569,6 +569,15 @@ if (!LIVE && vars.DEV_LOGIN === '1') {
   d = await j(await fetch(`${BASE}/api/plans/${planId}`));
   ok(r.ok && d.polls[0].options[0].yes[0] === 'Anna B.' && d.shifts[0].tasks[1].signups.some(x => x.name === 'Anna B.'), 'Eigenen Namen ändern: Eintragung und Antwort');
 
+  // Für jemand anderen abstimmen, die Antwort später ändern; Fremde dürfen das nicht.
+  r = await act({ type: 'vote', block: poll.id, name: 'Opa Karl', picks: { [poll.options[1].id]: 1 }, other: true, token: tok(4) });
+  const karl = (await j(r)).id;
+  ok(r.ok && typeof karl === 'string', 'Für jemand anderen abstimmen');
+  ok((await act({ type: 'vote', block: poll.id, name: 'Opa Karl', picks: { [poll.options[0].id]: 1 }, target: karl, token: tok(5) })).status === 409, 'Fremde ändern diese Antwort nicht');
+  r = await act({ type: 'vote', block: poll.id, name: 'Opa Karl', picks: { [poll.options[0].id]: 1 }, target: karl, token: tok(4) });
+  d = await j(await fetch(`${BASE}/api/plans/${planId}`));
+  ok(r.ok && d.polls[0].options[0].yes.includes('Opa Karl') && !d.polls[0].options[1].yes.includes('Opa Karl'), 'Wer für jemanden abgestimmt hat, ändert die Antwort');
+
   const patch = (ops, key = planKey) => fetch(`${BASE}/api/plans/${planId}`, { method: 'PATCH', headers: { 'x-edit-key': key, 'content-type': 'application/json' }, body: JSON.stringify({ ops }) });
   r = await patch([{ op: 'set_plan', title: 'x' }], 'falsch');
   ok(r.status === 401, 'PATCH ohne passenden Schlüssel → 401');
@@ -578,6 +587,13 @@ if (!LIVE && vars.DEV_LOGIN === '1') {
   r = await patch([{ op: 'add_shift', ref: 'spaet', title: 'Spät', date: '2030-05-01', start: '12:00', end: '16:00', need: 3 }, { op: 'add_task', shift: 'spaet', name: 'Kasse', need: 1 }, { op: 'update_task', shift: shift.id, task: grill.id, need: 4 }]);
   d = await j(await fetch(`${BASE}/api/plans/${planId}`));
   ok(r.ok && d.shifts.length === 2 && d.shifts[1].tasks.length === 2 && d.shifts[0].tasks[1].need === 4, 'PATCH mit ref, add_task und update_task');
+  // Nachtschicht: Datum ist der Veranstaltungstag, nach Mitternacht kommt nach dem Abend.
+  r = await patch([{ op: 'add_shift', title: 'Nacht', date: '2030-05-01', start: '00:30', end: '03:00', need: 1 }, { op: 'add_shift', title: 'Abend', date: '2030-05-01', start: '22:00', end: '00:30', need: 1 }]);
+  d = await j(await fetch(`${BASE}/api/plans/${planId}`));
+  const order = d.shifts.map(x => x.title);
+  ok(r.ok && order.indexOf('Abend') < order.indexOf('Nacht') && order.indexOf('Nacht') === order.length - 1, 'Nachtschicht nach der Abendschicht');
+  r = await patch([{ op: 'set_plan', group: 'task' }]);
+  ok(r.ok && (await j(await fetch(`${BASE}/api/plans/${planId}`))).group === 'task' && (await (await fetch(`${BASE}/${planId}.md`)).text()).includes('## Kasse'), 'Ordnung nach Aufgabe (auch im Markdown)');
   r = await patch([{ op: 'set_plan', closed: true }]);
   r = await act({ type: 'signup', block: shift.id, task: grill.id, name: 'Zu spät', token: tok(7) });
   ok(r.status === 409, 'Geschlossen: kein Eintragen');
