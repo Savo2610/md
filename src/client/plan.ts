@@ -831,7 +831,10 @@ export function mountPlan(o: PlanOptions): PlanHandle {
     const meta = planMeta(ydoc);
     const blocks = planBlocks(ydoc);
     const byTask = signupsByTask(ydoc);
-    const wrap = el('div', { class: 'pl-print' });
+    // Außen der Container (seine Breite ist die Seitenbreite), innen der Inhalt.
+    const outer = el('div', { class: 'pl-print' });
+    const wrap = el('div', { class: 'pp-inner' });
+    outer.append(wrap);
     wrap.append(el('h1', {}, meta.title || 'Dienstplan'));
     const info = [meta.place, meta.info.trim()].filter(Boolean).join('\n');
     if (info) wrap.append(richText(info, 'pp-info'));
@@ -880,21 +883,23 @@ export function mountPlan(o: PlanOptions): PlanHandle {
       cols.append(sec);
     }
     wrap.append(cols);
-    return wrap;
+    return outer;
   }
 
   /**
    * Größte Schrift, bei der alles auf eine Seite passt. Die Ausrichtung wählt
    * man erst im Druckdialog, darum beide: hochkant 1–2 Spalten, quer 2–4.
    * Die Spalten gleichen sich in der Höhe aus, Schichten bleiben ganz. Was
-   * gilt, entscheidet das CSS über @media (orientation) der Seite.
+   * gilt, entscheidet das CSS über die Breite der Seite (@container): Safari
+   * kennt beim Drucken keine Ausrichtung per @media (orientation).
    */
-  function fit(wrap: HTMLElement) {
+  function fit(outer: HTMLElement) {
     const mm = 96 / 25.4;
-    Object.assign(wrap.style, { position: 'absolute', left: '-10000px', top: '0', display: 'block' });
+    const wrap = outer.querySelector<HTMLElement>('.pp-inner')!;
+    Object.assign(outer.style, { position: 'absolute', left: '-10000px', top: '0', display: 'block' });
     const cols = wrap.querySelector<HTMLElement>('.pp-cols')!;
     const best = (w: number, h: number, options: number[]) => {
-      wrap.style.width = `${w * mm}px`;
+      outer.style.width = `${w * mm}px`;
       let pick: { n: number; size: number } | null = null;
       for (const n of options) {
         cols.style.columnCount = String(n);
@@ -909,15 +914,18 @@ export function mountPlan(o: PlanOptions): PlanHandle {
       }
       return pick ?? { n: options[options.length - 1], size: 6 };
     };
-    // A4 mit 10 mm Rand (etwas Luft für die Rundung der Druckertreiber).
-    const portrait = best(190, 275, [1, 2]);
-    const landscape = best(277, 188, [2, 3, 4]);
-    for (const k of ['position', 'left', 'top', 'display', 'width', 'fontSize'] as const) wrap.style[k] = '';
+    // A4 mit Safaris Rand (12,7 mm) und Platz für dessen Kopf- und Fußzeile:
+    // Safari druckt mit eigenen Rändern, egal was @page sagt. Lieber etwas
+    // kleiner als eine zweite Seite.
+    const portrait = best(182, 252, [1, 2]);
+    const landscape = best(268, 165, [2, 3, 4]);
+    for (const k of ['position', 'left', 'top', 'display', 'width'] as const) outer.style[k] = '';
+    wrap.style.fontSize = '';
     cols.style.columnCount = '';
-    wrap.style.setProperty('--pp-cols-p', String(portrait.n));
-    wrap.style.setProperty('--pp-size-p', `${portrait.size}pt`);
-    wrap.style.setProperty('--pp-cols-l', String(landscape.n));
-    wrap.style.setProperty('--pp-size-l', `${landscape.size}pt`);
+    outer.style.setProperty('--pp-cols-p', String(portrait.n));
+    outer.style.setProperty('--pp-size-p', `${portrait.size}pt`);
+    outer.style.setProperty('--pp-cols-l', String(landscape.n));
+    outer.style.setProperty('--pp-size-l', `${landscape.size}pt`);
   }
 
   function beforePrint() {
