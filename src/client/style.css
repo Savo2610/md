@@ -1548,26 +1548,27 @@ body.is-plan #bar { background: var(--bg); backdrop-filter: none; -webkit-backdr
 
 /* Druckfassung (nur auf Papier): schwarz auf weiß, freie Plätze als Linie */
 .pl-print { display: none; color: #000; background: #fff; font-family: var(--font); line-height: 1.3; }
+.pl-print .pp-head { display: flow-root; padding-bottom: .3em; }
 .pl-print h1 { font-size: 2em; line-height: 1.15; margin: 0 0 .25em; }
 .pl-print .pp-info { font-size: 1em; margin: 0 0 .9em; color: #333; }
 .pl-print .pp-info a { color: inherit; text-decoration: none; }
 .pl-print { container: plprint / inline-size; }
-.pl-print .pp-inner { font-size: var(--pp-size-p, 10pt); }
-.pl-print .pp-cols { column-count: var(--pp-cols-p, 1); column-gap: 7mm; column-fill: balance; }
-/* Breites Papier (Querformat): Werte fürs Querformat. Über die Breite statt @media (orientation), das kennt Safari beim Drucken nicht. */
-@container plprint (min-width: 230mm) {
-  .pl-print .pp-inner { font-size: var(--pp-size-l, 9pt); }
-  .pl-print .pp-cols { column-count: var(--pp-cols-l, 3); }
-}
-.pl-print .pp-day { margin-bottom: .6em; }
+.pl-print .pp-grid { display: grid; gap: 0 7mm; align-items: start; }
+.pl-print .pp-col { min-width: 0; }
+.pl-print .pp-l { display: none; }
+/* Querformat erkennt man an der Breite der Seite, und zwar nur per
+   Container-Abfrage: Medienabfragen (Ausrichtung, Breite) sehen in Safari
+   beim Drucken das Fenster, nicht das Papier. Hochkant ist die Seite dort
+   höchstens etwa 180 mm breit, quer mindestens etwa 240 mm. */
+@container plprint (min-width: 200mm) { .pl-print .pp-p { display: none; } .pl-print .pp-l { display: block; } }
 .pl-print h2 { font-size: 1.15em; margin: .5em 0 .3em; padding-bottom: .15em; border-bottom: 1.5px solid #000; break-after: avoid; }
 .pl-print h3 { font-size: 1em; margin: .3em 0 .15em; }
-.pl-print .pp-keep { break-inside: avoid; page-break-inside: avoid; }
-.pl-print .pp-shift { width: 100%; border-collapse: collapse; margin-bottom: .55em; }
+.pl-print .pp-keep { display: flow-root; padding-bottom: .55em; break-inside: avoid; page-break-inside: avoid; }
+.pl-print .pp-shift { width: 100%; border-collapse: collapse; table-layout: fixed; }
 .pl-print .pp-shift th { text-align: left; font-weight: 700; padding: .25em .4em; background: #eee; border: 1px solid #bbb; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 .pl-print .pp-shift td { border: 1px solid #bbb; padding: .3em .4em; vertical-align: top; }
 .pl-print .pp-task { width: 26%; color: #333; }
-.pl-print .pp-free { display: inline-block; width: 6.5em; height: 1em; border-bottom: 1px solid #000; margin-right: .6em; vertical-align: bottom; }
+.pl-print .pp-free { display: inline-block; width: 6.5em; max-width: 100%; height: 1em; border-bottom: 1px solid #000; margin-right: .6em; vertical-align: bottom; }
 .pl-print .pp-name + .pp-free { margin-left: .8em; }
 .pl-print ul { margin: 0 0 .5em; padding-left: 1.1em; }
 
