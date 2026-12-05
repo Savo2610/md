@@ -195,12 +195,27 @@ function popForm(anchor: HTMLElement, opts: { value: string; placeholder: string
 
 // ── Mit KI erstellen ────────────────────────────────────────────────────────
 
-/** Prompt zum Kopieren: der eigene KI-Assistent legt den Plan per MCP bzw. API an. */
-export function aiPrompt() {
+/**
+ * Prompt zum Kopieren für den eigenen KI-Assistenten: neuen Plan anlegen
+ * (per MCP bzw. API), oder mit `edit` einen bestehenden ändern. Dann steht
+ * der Planungs-Link drin (der gibt Bearbeitungsrechte, darum nur für Planer).
+ */
+export function aiPrompt(edit?: { id: string; key: string; empty: boolean }) {
   const live = location.hostname === 'md.veerka.mp';
   const mcp = live ? 'https://plan.veerka.mp/mcp' : `${location.origin}/mcp`;
   const guide = `${location.origin}/llms.txt`;
-  const text = `Lege für mich einen Dienstplan auf md.veerka.mp an.
+  const link = edit && `${live ? `https://plan.veerka.mp/${encodeURIComponent(edit.id)}` : `${location.origin}/plan/${encodeURIComponent(edit.id)}`}#edit=${edit.key}`;
+  const text = edit
+    ? `Ändere für mich diesen Dienstplan auf md.veerka.mp:
+${link}
+
+- Mit MCP: Server ${mcp} (Streamable HTTP, ohne Anmeldung). Lies den Plan mit get_plan, ändere ihn mit edit_plan (der Link oben enthält den Schlüssel).
+- Ohne MCP: Anleitung unter ${guide}, Abschnitt „Shift plans“ (GET und PATCH ${location.origin}/api/plans/${encodeURIComponent(edit.id)}, Schlüssel im Header X-Edit-Key: ${edit.key}).
+
+Lass bestehende Eintragungen stehen, wenn ich nichts anderes sage. Sag mir danach kurz, was du geändert hast.
+
+${edit.empty ? 'Lege an' : 'Ändere'}: `
+    : `Lege für mich einen Dienstplan auf md.veerka.mp an.
 
 - Mit MCP: Server ${mcp} (Streamable HTTP, ohne Anmeldung), Werkzeug create_plan.
 - Ohne MCP: Anleitung unter ${guide}, Abschnitt „Shift plans“ (POST ${location.origin}/api/plans).
@@ -208,11 +223,11 @@ export function aiPrompt() {
 Gib mir danach den Planungs-Link (editUrl) und den Link zum Eintragen (url).
 
 Der Plan: `;
-  const area = el('textarea', { class: 'pl-ai-text', rows: '11', spellcheck: 'false', 'aria-label': 'Prompt' }) as HTMLTextAreaElement;
+  const area = el('textarea', { class: 'pl-ai-text', rows: '12', spellcheck: 'false', 'aria-label': 'Prompt' }) as HTMLTextAreaElement;
   area.value = text;
   const copy = el('button', { type: 'button', class: 't boxed' }, 'Prompt kopieren');
   const body = el('div', { class: 'pl-ai' }, area, el('div', { class: 'pl-ai-foot' }, copy));
-  dialog('Mit KI erstellen', body);
+  dialog(edit && !edit.empty ? 'Mit KI bearbeiten' : 'Mit KI erstellen', body);
   copy.addEventListener('click', async () => {
     const ok = await navigator.clipboard.writeText(area.value).then(() => true, () => false);
     if (!ok) { area.select(); return; }
@@ -551,7 +566,7 @@ export function mountPlan(o: PlanOptions): PlanHandle {
       add.append(addS, addP);
       if (!blocks.length) {
         const ai = el('button', { type: 'button', class: 't pl-ai-btn' }, 'Mit KI erstellen');
-        ai.addEventListener('click', aiPrompt);
+        ai.addEventListener('click', () => openAi(true));
         add.append(ai);
       }
       out.push(add);
@@ -819,6 +834,17 @@ export function mountPlan(o: PlanOptions): PlanHandle {
     return card;
   }
 
+  /** KI-Prompt für diesen Plan (mit Planungs-Link); noch nicht angelegt: erst anlegen. */
+  async function openAi(empty: boolean) {
+    if (!created) {
+      creating ??= o.ensureCreated();
+      if (!(await creating)) { creating = null; return; }
+      created = true;
+    }
+    const key = o.auth()['x-edit-key'];
+    aiPrompt(key ? { id: o.id, key, empty } : undefined);
+  }
+
   // ── Drucken: Aushang auf einer Seite ──────────────────────────────────────
   // Eigene, schlichte Fassung nur fürs Papier: Tage, Schichten als Tabelle,
   // freie Plätze als Linie zum Reinschreiben. Die Ausrichtung wählt man erst
@@ -1016,7 +1042,7 @@ export function mountPlan(o: PlanOptions): PlanHandle {
         const closed = planMeta(ydoc).closed;
         items.push([closed ? 'Eintragen öffnen' : 'Eintragen schließen', () => change(() => setMeta(ydoc, { closed: !closed }))]);
       }
-      items.push(['Mit KI erstellen', aiPrompt]);
+      if (canEdit) items.push([planBlocks(ydoc).length ? 'Mit KI bearbeiten' : 'Mit KI erstellen', () => openAi(!planBlocks(ydoc).length)]);
       return items;
     },
     destroy() {
@@ -1064,7 +1090,7 @@ export function startPlanStart() {
     const newBtn = el('button', { type: 'button', class: 't boxed' }, NEW.plan[0]);
     newBtn.addEventListener('click', NEW.plan[1]);
     const aiBtn = el('button', { type: 'button', class: 't' }, 'Mit KI erstellen');
-    aiBtn.addEventListener('click', aiPrompt);
+    aiBtn.addEventListener('click', () => aiPrompt());
     main.replaceChildren(el('header', { class: 'pl-head' }, el('h1', { class: 'pl-title' }, 'Dienstpläne'), el('div', { class: 'pl-start-actions' }, aiBtn, newBtn)));
     const section = (title: string, items: typeof list) => {
       if (!items.length) return;
