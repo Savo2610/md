@@ -883,26 +883,41 @@ export function mountPlan(o: PlanOptions): PlanHandle {
     return wrap;
   }
 
-  /** Größte Schrift, bei der alles auf eine Seite passt (erst eine, dann zwei Spalten). */
+  /**
+   * Größte Schrift, bei der alles auf eine Seite passt. Die Ausrichtung wählt
+   * man erst im Druckdialog, darum beide: hochkant 1–2 Spalten, quer 2–4.
+   * Die Spalten gleichen sich in der Höhe aus, Schichten bleiben ganz. Was
+   * gilt, entscheidet das CSS über @media (orientation) der Seite.
+   */
   function fit(wrap: HTMLElement) {
     const mm = 96 / 25.4;
-    const pageW = 190 * mm, pageH = 275 * mm;
-    Object.assign(wrap.style, { position: 'absolute', left: '-10000px', top: '0', width: `${pageW}px`, display: 'block' });
-    let best: { cols: number; size: number } | null = null;
-    for (const cols of [1, 2]) {
-      wrap.dataset.cols = String(cols);
-      for (let size = 11; size >= 6.5; size -= 0.5) {
-        wrap.style.fontSize = `${size}pt`;
-        if (wrap.scrollHeight <= pageH) {
-          if (!best || size > best.size + 0.75) best = { cols, size };
-          break;
+    Object.assign(wrap.style, { position: 'absolute', left: '-10000px', top: '0', display: 'block' });
+    const cols = wrap.querySelector<HTMLElement>('.pp-cols')!;
+    const best = (w: number, h: number, options: number[]) => {
+      wrap.style.width = `${w * mm}px`;
+      let pick: { n: number; size: number } | null = null;
+      for (const n of options) {
+        cols.style.columnCount = String(n);
+        for (let size = 16; size >= 6; size -= 0.5) {
+          wrap.style.fontSize = `${size}pt`;
+          if (wrap.scrollHeight <= h * mm) {
+            // Mehr Spalten nur, wenn die Schrift dadurch spürbar größer wird.
+            if (!pick || size > pick.size + 0.75) pick = { n, size };
+            break;
+          }
         }
       }
-    }
-    const pick = best ?? { cols: 2, size: 8 };
-    wrap.dataset.cols = String(pick.cols);
-    wrap.style.fontSize = `${pick.size}pt`;
-    for (const k of ['position', 'left', 'top', 'width', 'display'] as const) wrap.style[k] = '';
+      return pick ?? { n: options[options.length - 1], size: 6 };
+    };
+    // A4 mit 10 mm Rand (etwas Luft für die Rundung der Druckertreiber).
+    const portrait = best(190, 275, [1, 2]);
+    const landscape = best(277, 188, [2, 3, 4]);
+    for (const k of ['position', 'left', 'top', 'display', 'width', 'fontSize'] as const) wrap.style[k] = '';
+    cols.style.columnCount = '';
+    wrap.style.setProperty('--pp-cols-p', String(portrait.n));
+    wrap.style.setProperty('--pp-size-p', `${portrait.size}pt`);
+    wrap.style.setProperty('--pp-cols-l', String(landscape.n));
+    wrap.style.setProperty('--pp-size-l', `${landscape.size}pt`);
   }
 
   function beforePrint() {
@@ -910,7 +925,8 @@ export function mountPlan(o: PlanOptions): PlanHandle {
     printEl = buildPrint();
     document.body.append(printEl);
     fit(printEl);
-    pageStyle = el('style', {}, '@page { size: A4 portrait; margin: 10mm; }');
+    // Kein fester Seitentyp: sonst bietet der Druckdialog kein Querformat an.
+    pageStyle = el('style', {}, '@page { margin: 10mm; }');
     document.head.append(pageStyle);
     document.body.classList.add('plan-printing');
   }
