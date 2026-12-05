@@ -11,7 +11,7 @@ import { sameOrigin } from './http';
  * Dateinamen mit Punkt (sw.js, favicon.svg …) schließt schon die Regel in
  * normalizeId() aus.
  */
-const RESERVED = new Set(['api', 'auth', 'admin', 'home', 'memos', 'pack', 'datenschutz', 'i', 'assets', 'fonts', 'icons', 'new']);
+const RESERVED = new Set(['api', 'auth', 'admin', 'home', 'memos', 'pack', 'datenschutz', 'i', 'assets', 'fonts', 'icons', 'new', 'plan', 'mcp']);
 
 /**
  * Normalisiert eine Dokument-ID aus der URL: klein, Leerzeichen → Bindestrich.

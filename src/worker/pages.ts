@@ -42,10 +42,12 @@ export type MemoOut = Memo & { html: string; docTitle?: string };
 
 /** Startdaten für den Browser (als JSON in <script id="boot">). */
 export interface Boot {
-  page: 'doc' | 'admin' | 'home' | 'memos' | 'packstart' | 'umzug';
+  page: 'doc' | 'admin' | 'home' | 'memos' | 'packstart' | 'umzug' | 'planstart';
   id?: string;
-  /** Whiteboard bzw. Packliste statt Markdown. */
-  kind?: 'board' | 'pack';
+  /** Whiteboard, Packliste bzw. Dienstplan statt Markdown. */
+  kind?: 'board' | 'pack' | 'plan';
+  /** Dienstplan, angemeldet: eigene Kennung (pid) fürs Eintragen auf allen Geräten. */
+  planMe?: string;
   exists?: boolean;
   siteKey?: string;
   /** Angemeldetes Konto (ohne Google-ID). */
@@ -78,6 +80,7 @@ export interface AppHead { manifest: string; title: string; icon: string }
 export const MD_APP: AppHead = { manifest: '/manifest.webmanifest', title: 'md', icon: '/apple-touch-icon.png' };
 export const MEMOS_APP: AppHead = { manifest: '/memos.webmanifest', title: 'Memos', icon: '/memos-touch-icon.png' };
 export const PACK_APP: AppHead = { manifest: '/pack.webmanifest', title: 'Packliste', icon: '/pack-touch-icon.png' };
+export const PLAN_APP: AppHead = { manifest: '/plan.webmanifest', title: 'Dienstplan', icon: '/plan-touch-icon.png' };
 
 type Theme = 'light' | 'dark' | '';
 

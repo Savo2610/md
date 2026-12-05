@@ -520,5 +520,73 @@ if (!LIVE && vars.DEV_LOGIN === '1') {
   await fetch(`${BASE}/api/docs/${own}-neu`, { method: 'DELETE', headers: API });
 }
 
+// ── Dienstpläne ─────────────────────────────────────────────────────────────
+{
+  const planId = `${id}-plan`;
+  r = await fetch(`${BASE}/api/plans`, { method: 'POST', headers: { ...API, 'content-type': 'application/json' }, body: JSON.stringify({
+    id: planId, title: 'Testplan', info: 'Bitte eintragen.',
+    shifts: [{ title: 'Früh', date: '2030-05-01', start: '08:00', end: '12:00', tasks: [{ name: 'Kasse', need: 1 }, { name: 'Grill', need: 2 }] }],
+    polls: [{ title: 'Termin?', options: ['Mai', 'Juni'], maybe: true }],
+  }) });
+  d = await j(r);
+  ok(r.status === 201 && d.url.endsWith(`/plan/${planId}`) && d.editUrl.includes('#edit='), 'POST /api/plans legt Dienstplan an');
+  const planKey = d.editKey;
+  r = await fetch(`${BASE}/${planId}`, { redirect: 'manual', headers: HTML });
+  ok(r.status === 302 && r.headers.get('location') === `/plan/${planId}`, '/<id> eines Plans leitet nach /plan/<id>');
+  r = await fetch(`${BASE}/plan/${planId}`, { headers: HTML });
+  ok(r.ok && (await r.text()).includes('"kind":"plan"'), '/plan/<id> liefert die Plan-Seite');
+  d = await j(await fetch(`${BASE}/api/plans/${planId}`));
+  const [shift] = d.shifts, [kasse, grill] = shift.tasks, [poll] = d.polls;
+  ok(d.title === 'Testplan' && kasse.need === 1 && grill.need === 2 && poll.options.length === 2, 'GET /api/plans/<id> mit IDs');
+  ok((await (await fetch(`${BASE}/${planId}.md`)).text()).includes('- Grill (0/2)'), 'Plan als Markdown');
+
+  const act = (body, headers = {}) => fetch(`${BASE}/api/plans/${planId}/act`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
+  const tok = n => `test-token-${n}-xxxxxxxxxx`;
+  const race = await Promise.all([1, 2, 3, 4, 5].map(n => act({ type: 'signup', block: shift.id, task: kasse.id, name: `P${n}`, token: tok(n) })));
+  ok(race.filter(x => x.ok).length === 1 && race.filter(x => x.status === 409).length === 4, 'Letzter Platz: von fünf gleichzeitig kommt genau einer dran');
+  const winner = race.findIndex(x => x.ok) + 1;
+  r = await act({ type: 'signup', block: shift.id, task: grill.id, name: 'Doppelt', token: tok(winner) });
+  ok(r.status === 409, 'Nicht zweimal in derselben Schicht');
+  d = await j(await fetch(`${BASE}/api/plans/${planId}`));
+  const mine = d.shifts[0].tasks[0].signups[0];
+  r = await act({ type: 'unsign', signup: mine.id, token: tok(99) });
+  ok(r.status === 409, 'Fremde können niemanden austragen');
+  r = await act({ type: 'unsign', signup: mine.id, token: tok(winner) });
+  ok(r.ok, 'Austragen mit eigenem Schlüssel');
+  r = await act({ type: 'vote', block: poll.id, name: 'Anna', picks: { [poll.options[0].id]: 1, [poll.options[1].id]: 2 }, token: tok(1) });
+  d = await j(await fetch(`${BASE}/api/plans/${planId}`));
+  ok(r.ok && d.polls[0].options[0].yes[0] === 'Anna' && d.polls[0].options[1].maybe[0] === 'Anna', 'Abstimmen mit ja und vielleicht');
+
+  const patch = (ops, key = planKey) => fetch(`${BASE}/api/plans/${planId}`, { method: 'PATCH', headers: { 'x-edit-key': key, 'content-type': 'application/json' }, body: JSON.stringify({ ops }) });
+  r = await patch([{ op: 'set_plan', title: 'x' }], 'falsch');
+  ok(r.status === 401, 'PATCH ohne passenden Schlüssel → 401');
+  r = await patch([{ op: 'set_plan', title: 'Darf nicht' }, { op: 'remove', id: 'gibtsnicht' }]);
+  d = await j(await fetch(`${BASE}/api/plans/${planId}`));
+  ok(r.status === 400 && d.title === 'Testplan', 'PATCH ganz oder gar nicht');
+  r = await patch([{ op: 'add_shift', ref: 'spaet', title: 'Spät', date: '2030-05-01', start: '12:00', end: '16:00', need: 3 }, { op: 'add_task', shift: 'spaet', name: 'Kasse', need: 1 }, { op: 'update_task', shift: shift.id, task: grill.id, need: 4 }]);
+  d = await j(await fetch(`${BASE}/api/plans/${planId}`));
+  ok(r.ok && d.shifts.length === 2 && d.shifts[1].tasks.length === 2 && d.shifts[0].tasks[1].need === 4, 'PATCH mit ref, add_task und update_task');
+  r = await patch([{ op: 'set_plan', closed: true }]);
+  r = await act({ type: 'signup', block: shift.id, task: grill.id, name: 'Zu spät', token: tok(7) });
+  ok(r.status === 409, 'Geschlossen: kein Eintragen');
+  r = await act({ type: 'signup', block: shift.id, task: grill.id, name: 'Vom Planer' }, { 'x-edit-key': planKey });
+  ok(r.ok, 'Planer trägt auch bei geschlossenem Plan ein');
+  r = await fetch(`${BASE}/api/docs/${planId}`, { method: 'PUT', headers: { 'x-edit-key': planKey, 'content-type': 'text/markdown' }, body: 'x' });
+  ok(r.status === 409, 'Plan lässt sich nicht als Markdown ersetzen');
+
+  // MCP
+  const rpc = body => fetch(`${BASE}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: JSON.stringify(body) }).then(x => x.status === 202 ? null : x.json());
+  d = await rpc({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } } });
+  ok(d.result?.protocolVersion === '2025-06-18' && d.result.capabilities.tools, 'MCP initialize');
+  ok((await rpc({ jsonrpc: '2.0', method: 'notifications/initialized' })) === null, 'MCP Benachrichtigung → 202');
+  d = await rpc({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
+  ok(['create_plan', 'get_plan', 'edit_plan'].every(n => d.result.tools.some(t => t.name === n)), 'MCP tools/list');
+  d = await rpc({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'edit_plan', arguments: { plan: `${BASE}/plan/${planId}#edit=${planKey}`, ops: [{ op: 'set_plan', info: 'Per MCP' }] } } });
+  ok(!d.result.isError && (await j(await fetch(`${BASE}/api/plans/${planId}`))).info === 'Per MCP', 'MCP edit_plan mit Bearbeiten-Link');
+  d = await rpc({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'edit_plan', arguments: { plan: planId, ops: [] } } });
+  ok(d.result.isError === true, 'MCP edit_plan ohne Schlüssel → Fehler');
+  await fetch(`${BASE}/api/docs/${planId}`, { method: 'DELETE', headers: API });
+}
+
 console.log(failed ? `\n${failed} fehlgeschlagen` : '\nAlles grün');
 process.exit(failed ? 1 : 0);

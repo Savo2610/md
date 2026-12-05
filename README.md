@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Aufmachen, schreiben, Link schicken.</strong><br>
-  Markdown-Dokumente, Whiteboards und Packlisten im Browser.<br>
+  Markdown-Dokumente, Whiteboards, Packlisten und Dienstpläne im Browser.<br>
   Ohne Konto, ohne Installation, gemeinsam in Echtzeit.
 </p>
 
@@ -107,6 +107,19 @@ dasselbe sehen. Jedes Board lässt sich auch als Markdown abrufen.
     </td>
   </tr>
 </table>
+
+## Dienstpläne
+
+Schichten nach Tagen, jede mit Aufgaben und Plätzen („Bier 2, Waffeln 1“).
+Wer den Link hat, tippt auf einen freien Platz und ist eingetragen, ohne
+Konto. Dazu Umfragen mit Ja und Vielleicht. Geplant wird auf derselben
+Seite: Wer den Planungs-Link hat, ändert alles live mit anderen zusammen,
+angemeldet auch von jedem Gerät. Den letzten Platz bekommt immer genau eine
+Person, auch wenn mehrere gleichzeitig tippen.
+
+Agenten legen Pläne über MCP an (`https://md.veerka.mp/mcp`, Werkzeuge
+`create_plan`, `get_plan`, `edit_plan`) oder per `POST /api/plans`, und
+geben den Planungs-Link zurück, mit dem man danach im Browser weitermacht.
 
 ## Für KI-Agenten
 

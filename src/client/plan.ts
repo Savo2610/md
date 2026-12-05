@@ -1,0 +1,771 @@
+// Dienstplan: Schichten nach Tagen, freie Plätze antippen und eintragen,
+// Umfragen beantworten. Wer den Planungs-Link hat, baut den Plan direkt auf
+// derselben Seite (Ansicht „Planen“). Datenmodell in src/shared/plan.ts.
+//
+// Gerätewissen (nur im Browser):
+//   md:plan-token   geheimer Schlüssel; sein Hash steht als pid an den eigenen
+//                   Eintragungen (nur damit kann man sich wieder austragen)
+//   md:plan-name    Name, unter dem man sich zuletzt eingetragen hat
+//   md:plan-view:<id>  zuletzt gewählte Ansicht der Planer (plan | sign)
+
+import * as Y from 'yjs';
+import { Awareness } from 'y-protocols/awareness';
+import { IndexeddbPersistence } from 'y-indexeddb';
+import { Provider } from './provider';
+import { $, el, store, dialog, ask, recent, menu, ago, type MenuItem } from './ui';
+import { account, accountItems } from './account';
+import { toolMenu, NEW } from './nav';
+import {
+  addOption, addPoll, addShift, addTask, cleanName, dayLabel, duplicateShift, duration, minutes, planBlocks, planMarkdown, planMeta,
+  removeBlock, removeOption, removeTask, setMeta, signupsByTask, timeRange, updateBlock, updateOption, updateTask, votesOf,
+  MAX_NEED, type PlanPoll, type PlanShift, type Pick, type Signup,
+} from '../shared/plan';
+import type { EditorStatus, Peer } from './editor';
+
+export interface PlanOptions {
+  id: string;
+  parent: HTMLElement;
+  exists: boolean;
+  editable: boolean;
+  name: string;
+  /** Angemeldet: eigene Kennung vom Server (gilt auf allen Geräten). */
+  planMe?: string;
+  wsUrl(): string;
+  auth(): Record<string, string>;
+  ensureCreated(): Promise<boolean>;
+  onStatus(s: EditorStatus): void;
+  onTitle(t: string): void;
+  onNotice(n: { type: string; edit?: boolean; to?: string }): void;
+  toast(msg: string): void;
+}
+
+export interface PlanHandle {
+  markdown(): string;
+  title(): string;
+  setEditable(on: boolean): void;
+  setName(name: string): void;
+  reconnect(): void;
+  markCreated(): void;
+  menuItems(): MenuItem[];
+  destroy(): void;
+}
+
+const TYPING = 'plan-typing';
+const LOCAL = 'plan-local';
+const PEER_COLORS = ['#1a8cff', '#e5484d', '#30a46c', '#f76b15', '#8e4ec6', '#d6409f', '#0797a0', '#a18072'];
+const ICON = {
+  x: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg>',
+  check: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7"/></svg>',
+  maybe: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 6.2a2 2 0 1 1 2.6 1.9c-.4.2-.6.5-.6.9v.6M8 11.6v.1"/></svg>',
+  plus: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9"/></svg>',
+  minus: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8h9"/></svg>',
+  more: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8h.01M8 8h.01M12.5 8h.01"/></svg>',
+  pin: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 14s4.5-4.2 4.5-7.5a4.5 4.5 0 0 0-9 0C3.5 9.8 8 14 8 14z"/><circle cx="8" cy="6.5" r="1.5"/></svg>',
+};
+
+// ── Wer bin ich ─────────────────────────────────────────────────────────────
+
+function token(): string {
+  let t = store.get('md:plan-token');
+  if (!t || !/^[\w-]{16,64}$/.test(t)) {
+    const abc = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-';
+    t = [...crypto.getRandomValues(new Uint8Array(24))].map(b => abc[b % 64]).join('');
+    store.set('md:plan-token', t);
+  }
+  return t;
+}
+
+/** Gleiche Rechnung wie auf dem Server (plans.ts → guestPid). */
+async function guestPid(t: string): Promise<string> {
+  const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`plan:${t}`));
+  return `g${[...new Uint8Array(d)].slice(0, 8).map(b => b.toString(16).padStart(2, '0')).join('')}`;
+}
+
+const today = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+
+function addMinutes(time: string, min: number): string {
+  if (!time) return '';
+  const [h, m] = time.split(':').map(Number);
+  const t = (h * 60 + m + min) % (24 * 60);
+  return `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`;
+}
+
+function nextDay(date: string): string {
+  if (!date) return '';
+  const d = new Date(`${date}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + 1);
+  return d.toISOString().slice(0, 10);
+}
+
+/** „Schicht 3“ → „Schicht 4“, sonst derselbe Titel. */
+const nextTitle = (t: string) => t.replace(/(\d+)(\D*)$/, (_, n, rest) => `${Number(n) + 1}${rest}`);
+
+/** Text mit Zeilenumbrüchen und klickbaren Links (ohne HTML aus dem Text). */
+function richText(text: string, cls: string): HTMLElement {
+  const p = el('div', { class: cls });
+  for (const [i, line] of text.split('\n').entries()) {
+    if (i) p.append(el('br'));
+    for (const part of line.split(/(https?:\/\/[^\s<>"]+[^\s<>".,;:!?)])/g)) {
+      if (/^https?:\/\//.test(part)) p.append(el('a', { href: part, target: '_blank', rel: 'noopener noreferrer' }, part.replace(/^https?:\/\//, '')));
+      else if (part) p.append(part);
+    }
+  }
+  return p;
+}
+
+const svgIcon = (svg: string) => { const s = el('span', { class: 'pl-ico' }); s.innerHTML = svg; return s; };
+
+function iconButton(svg: string, label: string, onClick: (e: MouseEvent) => void, cls = ''): HTMLButtonElement {
+  const b = el('button', { type: 'button', class: `pl-icon ${cls}`.trim(), title: label, 'aria-label': label });
+  b.innerHTML = svg;
+  b.addEventListener('click', onClick);
+  return b;
+}
+
+export function mountPlan(o: PlanOptions): PlanHandle {
+  // ── Daten ─────────────────────────────────────────────────────────────────
+
+  const ydoc = new Y.Doc();
+  const awareness = new Awareness(ydoc);
+  const myColor = PEER_COLORS[Math.floor(Math.random() * PEER_COLORS.length)];
+  const myToken = token();
+  let myPids: string[] = o.planMe ? [o.planMe] : [];
+  guestPid(myToken).then(p => { myPids = [...myPids, p]; render(); });
+  let myName = store.get('md:plan-name') || o.name || '';
+
+  let canEdit = o.editable;
+  let created = o.exists;
+  let creating: Promise<boolean> | null = null;
+  const viewKey = `md:plan-view:${o.id}`;
+  /** Planer: Plan bauen („plan“) oder ansehen wie alle anderen („sign“). */
+  let view: 'plan' | 'sign' = (store.get(viewKey) as 'plan' | 'sign') || 'plan';
+  let filter: 'all' | 'free' | 'mine' = 'all';
+  let peers: Peer[] = [];
+  let pending = false;
+  let destroyed = false;
+  /** Gerade unterwegs: Knöpfe sperren, bis die Antwort da ist. */
+  const busy = new Set<string>();
+  /** Antworten auf Umfragen, die noch beim Server sind (sonst springt die Auswahl beim schnellen Tippen zurück). */
+  const localPicks = new Map<string, { picks: Record<string, Pick>; n: number }>();
+
+  const planning = () => canEdit && view === 'plan';
+  const setAwareness = () => awareness.setLocalStateField('user', canEdit ? { name: myName || 'Planer', color: myColor } : null);
+  setAwareness();
+
+  // Erst den Stand aus dem Browser laden, dann verbinden: So geht nichts
+  // davon als „Änderung“ an den Server (Teilnehmer dürfen nichts schreiben).
+  const idb = new IndexeddbPersistence(`md:${o.id}`, ydoc);
+  let provider: Provider | null = null;
+  const local = idb.whenSynced.then(() => {
+    if (destroyed) return;
+    provider = new Provider(ydoc, awareness, o.wsUrl, {
+      status: () => report(),
+      synced: () => { report(); render(); },
+      notice: n => o.onNotice(n),
+      pending: p => { pending = p; report(); },
+    });
+    if (created) provider.connect();
+    render();
+  });
+
+  awareness.on('change', () => {
+    const list: Peer[] = [];
+    awareness.getStates().forEach((s, id) => {
+      if (id === ydoc.clientID || !s.user) return;
+      list.push({ name: s.user.name, color: s.user.color, id });
+    });
+    peers = list;
+    report();
+  });
+
+  function report() {
+    o.onStatus({ status: provider?.status ?? 'connecting', synced: !!provider?.synced, pending, peers });
+  }
+
+  ydoc.on('afterTransaction', (tr: Y.Transaction) => {
+    if (tr.origin === TYPING) { o.onTitle(planMeta(ydoc).title); return; }
+    scheduleRender();
+  });
+
+  /** Ändern als Planer: legt den Plan beim ersten Mal an. */
+  async function change(fn: () => void, origin: string = LOCAL) {
+    if (!canEdit) return;
+    if (!created) {
+      creating ??= o.ensureCreated();
+      if (!(await creating)) { creating = null; return; }
+      created = true;
+    }
+    ydoc.transact(fn, origin);
+  }
+
+  /** Eintragen, Austragen, Abstimmen: geht über den Server (der prüft freie Plätze). */
+  async function act(body: Record<string, unknown>, key: string, asPlanner = false): Promise<boolean> {
+    if (!created) return false;
+    if (!navigator.onLine) { o.toast('Offline. Eintragen geht nur mit Verbindung.'); return false; }
+    busy.add(key);
+    render();
+    try {
+      const res = await fetch(`/api/plans/${encodeURIComponent(o.id)}/act`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...(asPlanner ? o.auth() : {}) },
+        body: JSON.stringify({ ...body, token: myToken }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) { o.toast(data.error || 'Ging nicht.'); return false; }
+      return true;
+    } catch {
+      o.toast('Keine Verbindung.');
+      return false;
+    } finally {
+      busy.delete(key);
+      render();
+    }
+  }
+
+  /** Name fürs Eintragen: gemerkt oder einmal fragen. */
+  function askName(): Promise<string | null> {
+    if (myName) return Promise.resolve(myName);
+    return new Promise(resolve => {
+      const input = el('input', { type: 'text', placeholder: 'Vor- und Nachname', autocomplete: 'name', maxlength: '60', 'aria-label': 'Dein Name', value: account.user?.name || '' }) as HTMLInputElement;
+      const ok = el('button', { type: 'submit', class: 't boxed' }, 'Weiter');
+      const form = el('form', { class: 'pl-name-form' }, input, ok);
+      const d = dialog('Dein Name', form);
+      let done = false;
+      form.addEventListener('submit', e => {
+        e.preventDefault();
+        const name = cleanName(input.value);
+        if (!name) { input.focus(); return; }
+        setMyName(name);
+        done = true;
+        d.close();
+        resolve(name);
+      });
+      d.addEventListener('close', () => { if (!done) resolve(null); });
+      setTimeout(() => input.focus(), 30);
+    });
+  }
+
+  function setMyName(name: string) {
+    myName = name;
+    store.set('md:plan-name', name);
+    setAwareness();
+  }
+
+  async function signup(shift: string, task: string) {
+    const name = await askName();
+    if (!name) return;
+    await act({ type: 'signup', block: shift, task, name }, `t:${shift}|${task}`);
+  }
+
+  async function unsign(s: Signup, asPlanner = false) {
+    if (asPlanner && !(await ask(`${s.name} austragen?`, '', 'Austragen'))) return;
+    await act({ type: 'unsign', signup: s.id }, `s:${s.id}`, asPlanner);
+  }
+
+  async function vote(p: PlanPoll, option: string) {
+    const name = await askName();
+    if (!name) return;
+    const cur = localPicks.get(p.id)?.picks ?? myVote(p)?.picks ?? {};
+    const next: Record<string, Pick> = p.multi ? { ...cur } : Object.fromEntries(Object.entries(cur).filter(([k, v]) => k === option || v !== 1));
+    // Antippen schaltet weiter: nichts → ja → (vielleicht →) nichts.
+    const now = cur[option];
+    if (!now) next[option] = 1;
+    else if (now === 1 && p.maybe) next[option] = 2;
+    else delete next[option];
+    if (!p.multi && next[option] === 1) for (const k of Object.keys(next)) if (k !== option && next[k] === 1) delete next[k];
+    const entry = { picks: next, n: (localPicks.get(p.id)?.n ?? 0) + 1 };
+    localPicks.set(p.id, entry);
+    render();
+    const ok = await act({ type: 'vote', block: p.id, name, picks: next }, `v:${p.id}`);
+    const latest = localPicks.get(p.id);
+    if (latest && (latest.n === entry.n || !ok)) localPicks.delete(p.id);
+    render();
+  }
+
+  const isMine = (pid: string) => myPids.includes(pid);
+  const myVote = (p: PlanPoll) => votesOf(ydoc, p.id).find(v => isMine(v.pid));
+
+  // ── Darstellung ───────────────────────────────────────────────────────────
+
+  const root = el('div', { class: 'plan' });
+  o.parent.append(root);
+
+  // Neu zeichnen ersetzt die Knöpfe. Zwischen Drücken und Loslassen darf das
+  // nicht passieren, sonst geht der Klick verloren: dann bis danach warten.
+  let renderQueued = false;
+  let pointerDown = false;
+  let deferred = false;
+  root.addEventListener('pointerdown', () => { pointerDown = true; }, true);
+  const release = () => {
+    pointerDown = false;
+    if (deferred) { deferred = false; setTimeout(scheduleRender, 0); }
+  };
+  addEventListener('pointerup', release, true);
+  addEventListener('pointercancel', release, true);
+  function scheduleRender() {
+    if (pointerDown) { deferred = true; return; }
+    if (renderQueued) return;
+    renderQueued = true;
+    requestAnimationFrame(() => { renderQueued = false; if (pointerDown) deferred = true; else render(); });
+  }
+
+  /** Neu zeichnen, ohne dem Tippenden Fokus und Cursor zu nehmen. */
+  function render() {
+    if (destroyed) return;
+    const active = document.activeElement as HTMLInputElement | null;
+    const focusKey = active && root.contains(active) ? active.dataset.f : undefined;
+    const sel = focusKey && 'selectionStart' in active! ? [active!.selectionStart, active!.selectionEnd] : null;
+    const scrollY = window.scrollY;
+
+    const meta = planMeta(ydoc);
+    o.onTitle(meta.title);
+    root.classList.toggle('planning', planning());
+    root.replaceChildren(header(meta), ...body(meta));
+
+    if (focusKey) {
+      const again = root.querySelector<HTMLInputElement>(`[data-f="${CSS.escape(focusKey)}"]`);
+      if (again) {
+        again.focus({ preventScroll: true });
+        if (sel && again.setSelectionRange && again.type !== 'date' && again.type !== 'time' && again.type !== 'number') {
+          try { again.setSelectionRange(sel[0], sel[1]); } catch { /* egal */ }
+        }
+      }
+    }
+    if (Math.abs(window.scrollY - scrollY) > 1) window.scrollTo(0, scrollY);
+  }
+
+  /** Eingabefeld, das beim Tippen direkt in den Plan schreibt. */
+  function field(key: string, value: string, write: (v: string) => void, attrs: Record<string, string> = {}, multiline = false): HTMLInputElement | HTMLTextAreaElement {
+    const input = multiline
+      ? el('textarea', { rows: '1', ...attrs }) as HTMLTextAreaElement
+      : el('input', { type: 'text', ...attrs }) as HTMLInputElement;
+    input.value = value;
+    input.dataset.f = key;
+    const grow = () => { if (multiline) { input.style.height = 'auto'; input.style.height = `${input.scrollHeight}px`; } };
+    input.addEventListener('input', () => { grow(); change(() => write(input.value), TYPING); });
+    // Beim Verlassen neu zeichnen (beim Tippen nicht, das nähme den Fokus).
+    input.addEventListener('change', scheduleRender);
+    if (multiline) requestAnimationFrame(grow);
+    return input;
+  }
+
+  function header(meta: ReturnType<typeof planMeta>): HTMLElement {
+    const h = el('header', { class: 'pl-head' });
+    if (canEdit) {
+      const tabs = el('div', { class: 'pl-tabs', role: 'tablist', 'aria-label': 'Ansicht' });
+      for (const [v, label] of [['plan', 'Planen'], ['sign', 'Eintragen']] as const) {
+        const b = el('button', { type: 'button', role: 'tab', 'aria-selected': String(view === v) }, label);
+        b.addEventListener('click', () => { view = v; store.set(viewKey, v); render(); });
+        tabs.append(b);
+      }
+      h.append(tabs);
+    }
+    if (planning()) {
+      h.append(
+        field('meta:title', meta.title, v => setMeta(ydoc, { title: v }), { class: 'pl-title-input', placeholder: 'Titel', 'aria-label': 'Titel', maxlength: '120' }),
+        el('div', { class: 'pl-place' }, svgIcon(ICON.pin), field('meta:place', meta.place, v => setMeta(ydoc, { place: v }), { placeholder: 'Ort', 'aria-label': 'Ort', maxlength: '120' })),
+        field('meta:info', meta.info, v => setMeta(ydoc, { info: v }), { class: 'pl-info-input', placeholder: 'Beschreibung', 'aria-label': 'Beschreibung' }, true),
+      );
+      const closed = el('label', { class: 'pl-check' }, el('input', { type: 'checkbox', ...(meta.closed ? { checked: '' } : {}) }), 'Eintragen geschlossen');
+      closed.querySelector('input')!.addEventListener('change', e => change(() => setMeta(ydoc, { closed: (e.target as HTMLInputElement).checked })));
+      h.append(el('div', { class: 'pl-settings' }, closed));
+      return h;
+    }
+    h.append(el('h1', { class: 'pl-title' }, meta.title || (created ? 'Dienstplan' : 'Neuer Dienstplan')));
+    if (meta.place) h.append(el('p', { class: 'pl-place-text' }, svgIcon(ICON.pin), meta.place));
+    if (meta.info.trim()) h.append(richText(meta.info.trim(), 'pl-info'));
+    return h;
+  }
+
+  function body(meta: ReturnType<typeof planMeta>): HTMLElement[] {
+    const blocks = planBlocks(ydoc);
+    const byTask = signupsByTask(ydoc);
+    const out: HTMLElement[] = [];
+    const shifts = blocks.filter((b): b is PlanShift => b.type === 'shift');
+    const polls = blocks.filter((b): b is PlanPoll => b.type === 'poll');
+    const now = today();
+
+    if (!planning()) {
+      // Überblick und Filter.
+      let places = 0, taken = 0;
+      for (const s of shifts) for (const t of s.tasks) { places += t.need; taken += Math.min(t.need, byTask.get(`${s.id}|${t.id}`)?.length || 0); }
+      const mine = shifts.filter(s => [...s.tasks].some(t => byTask.get(`${s.id}|${t.id}`)?.some(x => isMine(x.pid))));
+      const bits = [shifts.length ? `${shifts.length} ${shifts.length === 1 ? 'Schicht' : 'Schichten'}` : '', places ? `${places - taken} von ${places} Plätzen frei` : ''].filter(Boolean);
+      const bar = el('div', { class: 'pl-bar' });
+      if (bits.length || meta.closed) bar.append(el('span', { class: 'pl-stats' }, [...bits, meta.closed ? 'Eintragen geschlossen' : ''].filter(Boolean).join(' · ')));
+      if (shifts.length) {
+        const seg = el('div', { class: 'pl-filter', role: 'radiogroup', 'aria-label': 'Filter' });
+        for (const [v, label] of [['all', 'Alle'], ['free', 'Frei'], ['mine', mine.length ? `Meine (${mine.length})` : 'Meine']] as const) {
+          const b = el('button', { type: 'button', role: 'radio', 'aria-checked': String(filter === v) }, label);
+          b.addEventListener('click', () => { filter = v; render(); });
+          seg.append(b);
+        }
+        bar.append(seg);
+      }
+      if (myName && (mine.length || polls.some(p => myVote(p)))) {
+        const who = el('button', { type: 'button', class: 'pl-me' }, `Du: ${myName}`);
+        who.title = 'Namen ändern (für neue Einträge)';
+        who.addEventListener('click', () => { myName = ''; askName().then(n => { if (!n) myName = store.get('md:plan-name') || ''; render(); }); });
+        bar.append(who);
+      }
+      if (bar.childNodes.length) out.push(bar);
+    }
+
+    // Umfragen oben.
+    if (polls.length && (planning() || filter === 'all')) {
+      out.push(el('h2', { class: 'pl-day' }, polls.length === 1 ? 'Umfrage' : 'Umfragen'));
+      for (const p of polls) out.push(planning() ? pollEditor(p) : pollCard(p));
+    }
+
+    // Schichten nach Tagen.
+    let day: string | null = null;
+    let shown = 0;
+    for (const s of shifts) {
+      const free = s.tasks.some(t => (byTask.get(`${s.id}|${t.id}`)?.length || 0) < t.need);
+      const mine = s.tasks.some(t => byTask.get(`${s.id}|${t.id}`)?.some(x => isMine(x.pid)));
+      const past = !!s.date && s.date < now;
+      if (!planning() && filter === 'free' && (!free || past)) continue;
+      if (!planning() && filter === 'mine' && !mine) continue;
+      if (s.date !== day) {
+        day = s.date;
+        out.push(el('h2', { class: `pl-day${past ? ' past' : ''}` }, dayLabel(s.date, !!s.date && s.date.slice(0, 4) !== now.slice(0, 4))));
+      }
+      out.push(planning() ? shiftEditor(s, byTask) : shiftCard(s, byTask, past));
+      shown++;
+    }
+
+    if (planning()) {
+      const add = el('div', { class: 'pl-add' });
+      const addS = el('button', { type: 'button', class: 't boxed' }, '+ Schicht');
+      addS.addEventListener('click', () => newShift(shifts[shifts.length - 1]));
+      const addP = el('button', { type: 'button', class: 't boxed' }, '+ Umfrage');
+      addP.addEventListener('click', () => change(() => { const id = addPoll(ydoc, { options: ['', ''] }); focusLater(`${id}:title`); }));
+      add.append(addS, addP);
+      out.push(add);
+    } else if (!shown && !(polls.length && filter === 'all')) {
+      out.push(el('p', { class: 'pl-empty' }, filter === 'mine' ? 'Du hast dich noch nirgends eingetragen.' : filter === 'free' ? 'Alles belegt.' : 'Noch keine Schichten.'));
+    }
+    return out;
+  }
+
+  let focusTarget: string | null = null;
+  function focusLater(key: string) {
+    focusTarget = key;
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      const t = focusTarget && root.querySelector<HTMLInputElement>(`[data-f="${CSS.escape(focusTarget)}"]`);
+      focusTarget = null;
+      if (t) { t.focus(); t.scrollIntoView({ block: 'center', behavior: 'smooth' }); }
+    }));
+  }
+
+  /** Neue Schicht: schließt an die letzte an (gleicher Tag, gleiche Länge, gleiche Aufgaben). */
+  function newShift(last?: PlanShift) {
+    change(() => {
+      let id: string | null;
+      if (last) {
+        const len = minutes(last.start, last.end);
+        const start = last.end || last.start;
+        id = duplicateShift(ydoc, last.id, { title: last.title ? nextTitle(last.title) : '', start, end: len && start ? addMinutes(start, len) : '' });
+      } else {
+        id = addShift(ydoc, { title: 'Schicht 1', date: today(), need: 1 });
+      }
+      if (id) focusLater(`${id}:title`);
+    });
+  }
+
+  // ── Schicht: Ansicht zum Eintragen ────────────────────────────────────────
+
+  function shiftCard(s: PlanShift, byTask: Map<string, Signup[]>, past: boolean): HTMLElement {
+    const closed = planMeta(ydoc).closed;
+    let need = 0, have = 0;
+    for (const t of s.tasks) { need += t.need; have += Math.min(t.need, byTask.get(`${s.id}|${t.id}`)?.length || 0); }
+    const mineHere = s.tasks.some(t => byTask.get(`${s.id}|${t.id}`)?.some(x => isMine(x.pid)));
+    const card = el('section', { class: `pl-card pl-shift${have >= need ? ' full' : ''}${mineHere ? ' mine' : ''}${past ? ' past' : ''}` });
+    const len = duration(minutes(s.start, s.end));
+    card.append(el('div', { class: 'pl-card-head' },
+      el('div', { class: 'pl-when' }, el('span', { class: 'pl-time' }, timeRange(s) || 'Ganztägig'), len ? el('span', { class: 'pl-len' }, len) : ''),
+      el('h3', {}, s.title || 'Schicht'),
+      el('span', { class: 'pl-count', title: `${have} von ${need} Plätzen belegt` }, `${have}/${need}`),
+    ));
+    if (s.note.trim()) card.append(richText(s.note.trim(), 'pl-note'));
+    const single = s.tasks.length === 1 && !s.tasks[0].name;
+    const rows = el('div', { class: 'pl-tasks' });
+    for (const t of s.tasks) {
+      const list = byTask.get(`${s.id}|${t.id}`) || [];
+      const people = el('div', { class: 'pl-people' });
+      for (const x of list) {
+        const mine = isMine(x.pid);
+        const slot = el('span', { class: `pl-slot${mine ? ' me' : ''}` }, x.name);
+        if (mine && !closed) slot.append(iconButton(ICON.x, 'Austragen', () => unsign(x), busy.has(`s:${x.id}`) ? 'busy' : ''));
+        else if (canEdit) slot.append(iconButton(ICON.x, `${x.name} austragen`, () => unsign(x, true), 'quiet'));
+        people.append(slot);
+      }
+      const freeN = t.need - list.length;
+      if (freeN > 0) {
+        const can = !closed && !mineHere;
+        const key = `t:${s.id}|${t.id}`;
+        const show = Math.min(freeN, 3);
+        for (let i = 0; i < show; i++) {
+          const label = i === show - 1 && freeN > show ? `frei +${freeN - show + 1}` : 'frei';
+          const b = el('button', { type: 'button', class: 'pl-slot free' }, label);
+          if (!can) b.disabled = true;
+          else {
+            b.title = 'Eintragen';
+            b.disabled = busy.has(key);
+            b.addEventListener('click', () => signup(s.id, t.id));
+          }
+          people.append(b);
+        }
+      }
+      rows.append(el('div', { class: single ? 'pl-task single' : 'pl-task' }, single ? '' : el('span', { class: 'pl-task-name' }, t.name || 'Aufgabe'), people));
+    }
+    card.append(rows);
+    return card;
+  }
+
+  // ── Schicht: Planen ───────────────────────────────────────────────────────
+
+  function shiftEditor(s: PlanShift, byTask: Map<string, Signup[]>): HTMLElement {
+    const card = el('section', { class: 'pl-card pl-shift editing' });
+    const more = iconButton(ICON.more, 'Mehr', () => {
+      menu('right', [
+        ['Duplizieren', () => change(() => { const id = duplicateShift(ydoc, s.id, { title: s.title ? nextTitle(s.title) : '', start: s.end || s.start, end: s.end ? addMinutes(s.end, minutes(s.start, s.end)) : '' }); if (id) focusLater(`${id}:title`); })],
+        ['Am nächsten Tag', () => change(() => { const id = duplicateShift(ydoc, s.id, { date: nextDay(s.date) }); if (id) focusLater(`${id}:title`); })],
+        ['Löschen', async () => {
+          const n = s.tasks.reduce((sum, t) => sum + (byTask.get(`${s.id}|${t.id}`)?.length || 0), 0);
+          if (n && !(await ask('Schicht löschen?', `${n === 1 ? 'Eine Person ist' : `${n} Personen sind`} eingetragen.`, 'Löschen'))) return;
+          change(() => removeBlock(ydoc, s.id));
+        }, 'danger'],
+      ]);
+    });
+    card.append(el('div', { class: 'pl-edit-row' },
+      field(`${s.id}:title`, s.title, v => updateBlock(ydoc, s.id, { title: v }), { class: 'pl-h3-input', placeholder: 'Schicht', 'aria-label': 'Name der Schicht', maxlength: '120' }),
+      more,
+    ));
+    const date = el('input', { type: 'date', value: s.date, 'aria-label': 'Datum' }) as HTMLInputElement;
+    date.dataset.f = `${s.id}:date`;
+    date.addEventListener('change', () => change(() => updateBlock(ydoc, s.id, { date: date.value })));
+    const time = (k: 'start' | 'end') => {
+      const i = el('input', { type: 'time', value: s[k], 'aria-label': k === 'start' ? 'Beginn' : 'Ende', step: '300' }) as HTMLInputElement;
+      i.dataset.f = `${s.id}:${k}`;
+      i.addEventListener('change', () => change(() => updateBlock(ydoc, s.id, { [k]: i.value })));
+      return i;
+    };
+    card.append(el('div', { class: 'pl-edit-row pl-when-edit' }, date, time('start'), el('span', { class: 'pl-dash' }, '–'), time('end')));
+    card.append(field(`${s.id}:note`, s.note, v => updateBlock(ydoc, s.id, { note: v }), { class: 'pl-note-input', placeholder: 'Notiz', 'aria-label': 'Notiz' }, true));
+
+    const rows = el('div', { class: 'pl-tasks' });
+    for (const t of s.tasks) {
+      const list = byTask.get(`${s.id}|${t.id}`) || [];
+      const stepper = el('div', { class: 'pl-stepper', title: 'Plätze' },
+        iconButton(ICON.minus, 'Ein Platz weniger', () => change(() => updateTask(ydoc, s.id, t.id, { need: t.need - 1 })), t.need <= 1 ? 'off' : ''),
+        el('span', { class: 'pl-need' }, String(t.need)),
+        iconButton(ICON.plus, 'Ein Platz mehr', () => change(() => updateTask(ydoc, s.id, t.id, { need: t.need + 1 })), t.need >= MAX_NEED ? 'off' : ''),
+      );
+      const remove = s.tasks.length > 1
+        ? iconButton(ICON.x, 'Aufgabe entfernen', async () => {
+          if (list.length && !(await ask('Aufgabe entfernen?', `${list.length === 1 ? 'Eine Person ist' : `${list.length} Personen sind`} dafür eingetragen.`, 'Entfernen'))) return;
+          change(() => removeTask(ydoc, s.id, t.id));
+        }, 'quiet')
+        : el('span', { class: 'pl-icon-space' });
+      const people = el('div', { class: 'pl-people' });
+      for (const x of list) {
+        people.append(el('span', { class: 'pl-slot' }, x.name, iconButton(ICON.x, `${x.name} austragen`, () => unsign(x, true), 'quiet')));
+      }
+      if (list.length < t.need) {
+        const add = el('input', { type: 'text', class: 'pl-add-person', placeholder: '+ Person', 'aria-label': 'Person eintragen', maxlength: '60' }) as HTMLInputElement;
+        add.dataset.f = `${s.id}:${t.id}:add`;
+        add.addEventListener('keydown', async e => {
+          if (e.key !== 'Enter') return;
+          e.preventDefault();
+          const name = cleanName(add.value);
+          if (!name) return;
+          add.value = '';
+          await act({ type: 'signup', block: s.id, task: t.id, name }, `t:${s.id}|${t.id}`, true);
+        });
+        people.append(add);
+      }
+      rows.append(el('div', { class: 'pl-task editing' },
+        el('div', { class: 'pl-task-line' },
+          field(`${s.id}:${t.id}:name`, t.name, v => updateTask(ydoc, s.id, t.id, { name: v }), { placeholder: s.tasks.length === 1 ? 'Aufgabe (optional)' : 'Aufgabe', 'aria-label': 'Aufgabe', maxlength: '60' }),
+          stepper, remove),
+        people,
+      ));
+    }
+    const addTaskBtn = el('button', { type: 'button', class: 't pl-add-task' }, '+ Aufgabe');
+    addTaskBtn.addEventListener('click', () => change(() => { const id = addTask(ydoc, s.id, '', 1); if (id) focusLater(`${s.id}:${id}:name`); }));
+    rows.append(addTaskBtn);
+    card.append(rows);
+    return card;
+  }
+
+  // ── Umfrage ───────────────────────────────────────────────────────────────
+
+  function pollCard(p: PlanPoll): HTMLElement {
+    const closed = planMeta(ydoc).closed;
+    const votes = votesOf(ydoc, p.id);
+    const mine = localPicks.get(p.id)?.picks ?? myVote(p)?.picks ?? {};
+    const card = el('section', { class: 'pl-card pl-poll' });
+    card.append(el('div', { class: 'pl-card-head' },
+      el('h3', {}, p.title || 'Umfrage'),
+      el('span', { class: 'pl-count' }, votes.length === 1 ? '1 Antwort' : `${votes.length} Antworten`),
+    ));
+    if (p.note.trim()) card.append(richText(p.note.trim(), 'pl-note'));
+    const max = Math.max(1, ...p.options.map(o => votes.filter(v => v.picks[o.id] === 1).length));
+    const list = el('div', { class: 'pl-options', role: p.multi ? 'group' : 'radiogroup', 'aria-label': p.title || 'Umfrage' });
+    for (const opt of p.options) {
+      const yes = votes.filter(v => v.picks[opt.id] === 1);
+      const maybe = votes.filter(v => v.picks[opt.id] === 2);
+      const pick = mine[opt.id];
+      const b = el('button', { type: 'button', class: `pl-option${pick === 1 ? ' yes' : pick === 2 ? ' maybe' : ''}`, role: p.multi ? 'checkbox' : 'radio', 'aria-checked': pick === 1 ? 'true' : pick === 2 ? 'mixed' : 'false' });
+      if (closed) b.disabled = true;
+      b.addEventListener('click', () => vote(p, opt.id));
+      const box = el('span', { class: `pl-box${p.multi ? '' : ' round'}` });
+      box.innerHTML = pick === 1 ? ICON.check : pick === 2 ? ICON.maybe : '';
+      const fill = el('span', { class: 'pl-fill' });
+      fill.style.width = `${(yes.length / max) * 100}%`;
+      const names = [...yes.map(v => v.name), ...maybe.map(v => `${v.name} (?)`)];
+      b.append(box, el('span', { class: 'pl-opt-label' }, opt.label || 'Antwort'), el('span', { class: 'pl-opt-count' }, `${yes.length}${maybe.length ? ` + ${maybe.length}?` : ''}`), fill);
+      list.append(el('div', { class: 'pl-opt-row' }, b, names.length ? el('div', { class: 'pl-opt-names' }, names.join(', ')) : ''));
+    }
+    card.append(list);
+    if (p.maybe && !closed) card.append(el('p', { class: 'pl-legend' }, svgIcon(ICON.check), 'ja', svgIcon(ICON.maybe), 'vielleicht'));
+    return card;
+  }
+
+  function pollEditor(p: PlanPoll): HTMLElement {
+    const votes = votesOf(ydoc, p.id);
+    const card = el('section', { class: 'pl-card pl-poll editing' });
+    const more = iconButton(ICON.more, 'Mehr', () => {
+      menu('right', [['Löschen', async () => {
+        if (votes.length && !(await ask('Umfrage löschen?', `${votes.length === 1 ? 'Eine Antwort geht' : `${votes.length} Antworten gehen`} verloren.`, 'Löschen'))) return;
+        change(() => removeBlock(ydoc, p.id));
+      }, 'danger']]);
+    });
+    card.append(el('div', { class: 'pl-edit-row' },
+      field(`${p.id}:title`, p.title, v => updateBlock(ydoc, p.id, { title: v }), { class: 'pl-h3-input', placeholder: 'Frage', 'aria-label': 'Frage', maxlength: '120' }),
+      more,
+    ));
+    card.append(field(`${p.id}:note`, p.note, v => updateBlock(ydoc, p.id, { note: v }), { class: 'pl-note-input', placeholder: 'Notiz', 'aria-label': 'Notiz' }, true));
+    const list = el('div', { class: 'pl-options' });
+    for (const opt of p.options) {
+      const n = votes.filter(v => v.picks[opt.id]).length;
+      list.append(el('div', { class: 'pl-task-line' },
+        field(`${p.id}:${opt.id}`, opt.label, v => updateOption(ydoc, p.id, opt.id, v), { placeholder: 'Antwort', 'aria-label': 'Antwort', maxlength: '120' }),
+        el('span', { class: 'pl-opt-count' }, n ? String(n) : ''),
+        iconButton(ICON.x, 'Antwort entfernen', () => change(() => removeOption(ydoc, p.id, opt.id)), 'quiet'),
+      ));
+    }
+    const addOpt = el('button', { type: 'button', class: 't pl-add-task' }, '+ Antwort');
+    addOpt.addEventListener('click', () => change(() => { const id = addOption(ydoc, p.id, ''); if (id) focusLater(`${p.id}:${id}`); }));
+    list.append(addOpt);
+    card.append(list);
+    const check = (label: string, on: boolean, set: (v: boolean) => void) => {
+      const box = el('input', { type: 'checkbox', ...(on ? { checked: '' } : {}) }) as HTMLInputElement;
+      box.addEventListener('change', () => change(() => set(box.checked)));
+      return el('label', { class: 'pl-check' }, box, label);
+    };
+    card.append(el('div', { class: 'pl-settings' },
+      check('Mehrere Antworten', p.multi, v => updateBlock(ydoc, p.id, { multi: v })),
+      check('„Vielleicht“', p.maybe, v => updateBlock(ydoc, p.id, { maybe: v })),
+    ));
+    return card;
+  }
+
+  render();
+  local.then(() => { if (!o.exists && canEdit) focusLater('meta:title'); });
+
+  // ── Griff für main.ts ─────────────────────────────────────────────────────
+
+  return {
+    markdown: () => planMarkdown(ydoc),
+    title: () => planMeta(ydoc).title,
+    setEditable(on) {
+      canEdit = on;
+      setAwareness();
+      render();
+    },
+    setName(name) {
+      if (name && !store.get('md:plan-name')) { myName = name; setAwareness(); }
+    },
+    reconnect() {
+      provider?.disconnect();
+      provider?.connect();
+    },
+    markCreated() {
+      created = true;
+      local.then(() => provider?.connect());
+    },
+    menuItems() {
+      const items: MenuItem[] = [['Drucken (.pdf)', () => {
+        const before = view;
+        view = 'sign';
+        filter = 'all';
+        render();
+        requestAnimationFrame(() => { print(); view = before; render(); });
+      }]];
+      if (canEdit && created) {
+        const closed = planMeta(ydoc).closed;
+        items.push([closed ? 'Eintragen öffnen' : 'Eintragen schließen', () => change(() => setMeta(ydoc, { closed: !closed }))]);
+      }
+      return items;
+    },
+    destroy() {
+      destroyed = true;
+      removeEventListener('pointerup', release, true);
+      removeEventListener('pointercancel', release, true);
+      provider?.disconnect();
+      awareness.destroy();
+      idb.destroy();
+      ydoc.destroy();
+      root.remove();
+    },
+  };
+}
+
+// ── /plan: eigene Pläne ─────────────────────────────────────────────────────
+
+export function startPlanStart() {
+  const app = $('#app')!;
+  document.body.classList.add('is-plan');
+  document.body.dataset.mode = 'view';
+  const brand = el('button', { type: 'button', class: 'brand', title: 'Menü', 'aria-haspopup': 'dialog' }, 'md');
+  brand.addEventListener('click', () => menu('left', toolMenu('plan')));
+  const right = el('nav', { class: 'bar-right' });
+  document.body.prepend(el('header', { id: 'bar' }, el('div', { class: 'bar-left' }, brand), right));
+  if (!account.user && account.enabled) {
+    const b = el('button', { type: 'button', class: 't', title: 'Mit Google anmelden' }, 'Anmelden');
+    b.addEventListener('click', () => account.login('/plan'));
+    right.append(b);
+  } else if (account.user) {
+    const b = el('button', { type: 'button', class: 't', title: 'Konto' }, account.user.name.split(' ')[0]);
+    b.addEventListener('click', () => menu('right', accountItems()));
+    right.append(b);
+  }
+
+  const main = el('div', { class: 'plan pl-start' });
+  app.append(main);
+  const draw = () => {
+    const list = recent.list().filter(r => r.kind === 'plan' && !r.trashed);
+    const own = list.filter(r => r.own), other = list.filter(r => !r.own);
+    const newBtn = el('button', { type: 'button', class: 't boxed' }, NEW.plan[0]);
+    newBtn.addEventListener('click', NEW.plan[1]);
+    main.replaceChildren(el('header', { class: 'pl-head' }, el('h1', { class: 'pl-title' }, 'Dienstpläne'), newBtn));
+    const section = (title: string, items: typeof list) => {
+      if (!items.length) return;
+      main.append(el('h2', { class: 'pl-day' }, title));
+      const ul = el('div', { class: 'pl-list' });
+      for (const r of items) ul.append(el('a', { href: `/plan/${encodeURIComponent(r.id)}`, class: 'pl-list-row' }, el('span', {}, r.title || r.id), el('span', { class: 'pl-list-meta' }, ago(r.at))));
+      main.append(ul);
+    };
+    section('Meine Pläne', own);
+    section('Eingetragen', other);
+    if (!list.length) main.append(el('p', { class: 'pl-empty' }, 'Noch keine Dienstpläne.'));
+  };
+  draw();
+  recent.onChange(draw);
+  account.sync().then(changed => { if (changed) draw(); });
+}
