@@ -590,8 +590,19 @@ function startDoc(boot: Boot, host?: HTMLElement): DocSession {
       return input.value;
     };
 
-    const rows: [string, string, string][] = [['Zum Lesen', base, isPlan ? 'Eintragen und abstimmen, ohne Anmeldung.' : 'Öffnet die Ansicht. Bearbeiten ist damit nicht möglich.']];
-    if (editKey || canEdit()) rows.push(['Zum Bearbeiten', editKey ? editHref() : '', isPlan ? 'Wer diesen Link hat, kann den Plan ändern.' : 'Wer diesen Link hat, kann das Dokument ändern.']);
+    // Code zum Freischalten: klappt erst auf, wenn man im Hinweis auf „Code“ tippt.
+    let code: HTMLElement | null = null;
+    const codeToggle = el('button', { type: 'button', class: 'hint-link', 'aria-expanded': 'false' }, 'Code');
+    codeToggle.addEventListener('click', () => {
+      if (!code) return;
+      code.hidden = !code.hidden;
+      codeToggle.setAttribute('aria-expanded', String(!code.hidden));
+      const btn = code.querySelector<HTMLButtonElement>('button');
+      if (!code.hidden && !code.querySelector<HTMLInputElement>('input')!.value) btn?.click();
+    });
+    const what = isPlan ? 'den Plan' : isPack ? 'die Packliste' : isBoard ? 'das Board' : 'das Dokument';
+    const rows: [string, string, string | Node][] = [['Zum Lesen', base, isPlan ? 'Eintragen und abstimmen, ohne Anmeldung.' : 'Öffnet die Ansicht. Bearbeiten ist damit nicht möglich.']];
+    if (editKey || canEdit()) rows.push(['Zum Bearbeiten', editKey ? editHref() : '', el('span', {}, 'Wer diesen Link oder den ', codeToggle, ` hat, kann ${what} ändern.`)]);
     /** Beschriftung: beim Dienstplan heißen die Links nach dem, was man damit tut. */
     const shown = (l: string) => (isPlan ? ({ 'Zum Lesen': 'Zum Eintragen', 'Zum Bearbeiten': 'Zum Planen' } as Record<string, string>)[l] ?? l : l);
     // /<id>.md auch bei Packlisten und Plänen (unter /pack/ bzw. /plan/ gibt es kein .md).
@@ -643,7 +654,11 @@ function startDoc(boot: Boot, host?: HTMLElement): DocSession {
       }
       line.append(copy);
       body.append(row);
-      if (label === 'Zum Bearbeiten') body.append(codeRow(() => pendingHint?.remove()));
+      if (label === 'Zum Bearbeiten') {
+        code = codeRow(() => pendingHint?.remove());
+        code.hidden = true;
+        body.append(code);
+      }
     });
     if (!exists) body.append(pendingHint = el('p', { class: 'hint' }, isBoard ? 'Das Board wird angelegt, sobald du etwas daraufsetzt oder den Bearbeiten-Link holst.' : isPack ? 'Die Packliste wird angelegt, sobald du etwas einträgst oder den Bearbeiten-Link holst.' : isPlan ? 'Der Plan wird angelegt, sobald du etwas einträgst oder den Planungs-Link holst.' : 'Das Dokument wird angelegt, sobald du etwas schreibst oder den Bearbeiten-Link holst.'));
     dialog('Teilen', body);
@@ -742,14 +757,14 @@ function startDoc(boot: Boot, host?: HTMLElement): DocSession {
     prefetchMarkdown();
     const items: MenuItem[] = [];
     if (compactQuery.matches) items.push(['Teilen', share]);
-    items.push(['Als Markdown teilen', shareMarkdown]);
+    items.push(['Markdown kopieren', copyMarkdown]);
     // Handy als App: bei Dokumenten führt „‹ md“ zur Übersicht, Neues deshalb auch hier.
     if (compactQuery.matches && brandIsLink) items.push(NEW.md);
     if (isBoard && board && mode !== 'view' && board.peerCount()) items.push(['Alle zu mir holen', () => board!.summon()]);
     if (pack) items.push(...pack.menuItems());
     if (plan) items.push(...plan.menuItems());
     if (isPack || isPlan) {
-      // Kein Herunterladen/Drucken: „Als Markdown teilen“ und /<id>.md reichen.
+      // Kein Herunterladen: „Markdown kopieren“ und /<id>.md reichen (Pläne drucken über ihr eigenes Menü).
     } else if (isBoard) {
       items.push(['Als Dokument öffnen', () => { if (board) openAsNew(new File([board.markdown()], `${board.title() || 'Board'}.md`, { type: 'text/markdown' })); }]);
       items.push(['Drucken (.pdf)', () => board?.print()]);
@@ -793,7 +808,7 @@ function startDoc(boot: Boot, host?: HTMLElement): DocSession {
   }
 
   async function copyMarkdown() {
-    const local = editor?.text() ?? board?.markdown() ?? pack?.markdown() ?? fetchedMd ?? undefined;
+    const local = editor?.text() ?? board?.markdown() ?? pack?.markdown() ?? plan?.markdown() ?? fetchedMd ?? undefined;
     if (!exists && !local) { toast('Noch leer.'); return; }
     try {
       if (local !== undefined) {
@@ -816,21 +831,6 @@ function startDoc(boot: Boot, host?: HTMLElement): DocSession {
   }
 
   /** Handy: Teilen-Dialog des Systems mit dem Markdown; sonst in die Zwischenablage. */
-  async function shareMarkdown() {
-    const local = editor?.text() ?? board?.markdown() ?? pack?.markdown() ?? fetchedMd ?? undefined;
-    const phone = compactQuery.matches || matchMedia('(pointer: coarse)').matches;
-    if (phone && navigator.share && local !== undefined) {
-      if (!exists && !local) { toast('Noch leer.'); return; }
-      try {
-        await navigator.share({ title: currentTitle() || undefined, text: local });
-        return;
-      } catch (e) {
-        if ((e as DOMException)?.name === 'AbortError') return;
-      }
-    }
-    copyMarkdown();
-  }
-
   /** Ohne Clipboard-API (oder verweigert): klassisch über ein unsichtbares Textfeld. */
   function copyFallback(text: string): boolean {
     const ta = el('textarea', { readonly: '', style: 'position:fixed;opacity:0;top:0;left:0' }) as HTMLTextAreaElement;

@@ -1,11 +1,12 @@
-// Dienstplan: Schichten nach Tagen, freie Plätze antippen und eintragen,
-// Umfragen beantworten. Wer den Planungs-Link hat, baut den Plan direkt auf
-// derselben Seite (Ansicht „Planen“). Datenmodell in src/shared/plan.ts.
+// Dienstplan: Schichten nach Tagen, freie Plätze antippen und eintragen
+// (sich selbst oder andere), Umfragen beantworten. Wer den Planungs-Link hat,
+// baut den Plan direkt auf derselben Seite (Ansicht „Planen“). Datenmodell
+// in src/shared/plan.ts.
 //
 // Gerätewissen (nur im Browser):
 //   md:plan-token   geheimer Schlüssel; sein Hash steht als pid an den eigenen
 //                   Eintragungen (nur damit kann man sich wieder austragen)
-//   md:plan-name    Name, unter dem man sich zuletzt eingetragen hat
+//   md:name         eigener Name (derselbe wie in den Einstellungen)
 //   md:plan-view:<id>  zuletzt gewählte Ansicht der Planer (plan | sign)
 
 import * as Y from 'yjs';
@@ -81,6 +82,14 @@ async function guestPid(t: string): Promise<string> {
   return `g${[...new Uint8Array(d)].slice(0, 8).map(b => b.toString(16).padStart(2, '0')).join('')}`;
 }
 
+/** Eigener Name: aus den Einstellungen, sonst der volle Name des Kontos. */
+const settingsName = () => store.get('md:name') || account.user?.name || '';
+
+function saveName(name: string) {
+  store.set('md:name', name);
+  dispatchEvent(new CustomEvent('md:name'));
+}
+
 const today = () => {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -125,6 +134,94 @@ function iconButton(svg: string, label: string, onClick: (e: MouseEvent) => void
   return b;
 }
 
+// ── Kleines Fenster direkt am Knopf ─────────────────────────────────────────
+// Menüs und Eingaben erscheinen dort, wo man getippt hat. Ein Menü auf dem
+// Handy kommt als Blatt von unten (wie die anderen Menüs von md).
+
+let openPop: { close(): void; anchor: HTMLElement } | null = null;
+
+function popover(anchor: HTMLElement, content: HTMLElement, align: 'left' | 'right' = 'left'): () => void {
+  if (openPop?.anchor === anchor) { openPop.close(); return () => {}; }
+  openPop?.close();
+  const box = el('div', { class: 'pl-pop', role: 'dialog' }, content);
+  document.body.append(box);
+  const r = anchor.getBoundingClientRect();
+  const w = box.offsetWidth, h = box.offsetHeight;
+  const left = Math.min(Math.max(8, align === 'right' ? r.right - w : r.left), innerWidth - w - 8);
+  let top = r.bottom + 6;
+  if (top + h > innerHeight - 8 && r.top - h - 6 > 8) top = r.top - h - 6;
+  box.style.left = `${left + scrollX}px`;
+  box.style.top = `${top + scrollY}px`;
+  const outside = (e: PointerEvent) => { const t = e.target as Node; if (!box.contains(t) && !anchor.contains(t)) close(); };
+  const key = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); close(); anchor.focus(); } };
+  setTimeout(() => addEventListener('pointerdown', outside, true), 0);
+  addEventListener('keydown', key, true);
+  function close() {
+    box.remove();
+    removeEventListener('pointerdown', outside, true);
+    removeEventListener('keydown', key, true);
+    if (openPop?.close === close) openPop = null;
+  }
+  openPop = { close, anchor };
+  return close;
+}
+
+function popMenu(anchor: HTMLElement, items: [string, () => void, string?][]) {
+  if (matchMedia('(max-width: 600px)').matches) { menu('right', items); return; }
+  const list = el('div', { class: 'pl-pop-menu' });
+  const close = popover(anchor, list, 'right');
+  for (const [label, run, cls] of items) {
+    const b = el('button', { type: 'button', class: cls || '' }, label);
+    b.addEventListener('click', () => { close(); run(); });
+    list.append(b);
+  }
+  list.querySelector('button')?.focus();
+}
+
+/** Ein Feld mit Knopf im Fenster am Knopf (Name eintragen, Namen ändern). */
+function popForm(anchor: HTMLElement, opts: { value: string; placeholder: string; button: string; submit: (v: string) => void }) {
+  const input = el('input', { type: 'text', value: opts.value, placeholder: opts.placeholder, autocomplete: 'name', maxlength: '60', 'aria-label': opts.placeholder }) as HTMLInputElement;
+  const form = el('form', { class: 'pl-pop-form' }, input, el('button', { type: 'submit', class: 't boxed' }, opts.button));
+  const close = popover(anchor, form);
+  form.addEventListener('submit', e => {
+    e.preventDefault();
+    const v = cleanName(input.value);
+    if (!v) { input.focus(); return; }
+    close();
+    opts.submit(v);
+  });
+  setTimeout(() => { input.focus(); input.select(); }, 20);
+}
+
+// ── Mit KI erstellen ────────────────────────────────────────────────────────
+
+/** Prompt zum Kopieren: der eigene KI-Assistent legt den Plan per MCP bzw. API an. */
+export function aiPrompt() {
+  const live = location.hostname === 'md.veerka.mp';
+  const mcp = live ? 'https://plan.veerka.mp/mcp' : `${location.origin}/mcp`;
+  const guide = `${location.origin}/llms.txt`;
+  const text = `Lege für mich einen Dienstplan auf md.veerka.mp an.
+
+- Mit MCP: Server ${mcp} (Streamable HTTP, ohne Anmeldung), Werkzeug create_plan.
+- Ohne MCP: Anleitung unter ${guide}, Abschnitt „Shift plans“ (POST ${location.origin}/api/plans).
+
+Gib mir danach den Planungs-Link (editUrl) und den Link zum Eintragen (url).
+
+Der Plan: `;
+  const area = el('textarea', { class: 'pl-ai-text', rows: '11', spellcheck: 'false', 'aria-label': 'Prompt' }) as HTMLTextAreaElement;
+  area.value = text;
+  const copy = el('button', { type: 'button', class: 't boxed' }, 'Prompt kopieren');
+  const body = el('div', { class: 'pl-ai' }, area, el('div', { class: 'pl-ai-foot' }, copy));
+  dialog('Mit KI erstellen', body);
+  copy.addEventListener('click', async () => {
+    const ok = await navigator.clipboard.writeText(area.value).then(() => true, () => false);
+    if (!ok) { area.select(); return; }
+    copy.textContent = 'Kopiert';
+    setTimeout(() => (copy.textContent = 'Prompt kopieren'), 1500);
+  });
+  setTimeout(() => { area.focus(); area.setSelectionRange(area.value.length, area.value.length); }, 30);
+}
+
 export function mountPlan(o: PlanOptions): PlanHandle {
   // ── Daten ─────────────────────────────────────────────────────────────────
 
@@ -134,7 +231,7 @@ export function mountPlan(o: PlanOptions): PlanHandle {
   const myToken = token();
   let myPids: string[] = o.planMe ? [o.planMe] : [];
   guestPid(myToken).then(p => { myPids = [...myPids, p]; render(); });
-  let myName = store.get('md:plan-name') || o.name || '';
+  let myName = settingsName();
 
   let canEdit = o.editable;
   let created = o.exists;
@@ -150,6 +247,8 @@ export function mountPlan(o: PlanOptions): PlanHandle {
   const busy = new Set<string>();
   /** Antworten auf Umfragen, die noch beim Server sind (sonst springt die Auswahl beim schnellen Tippen zurück). */
   const localPicks = new Map<string, { picks: Record<string, Pick>; n: number }>();
+  /** Planen: aufgeklappte Notizen bzw. Uhrzeitfelder, die noch leer sind. */
+  const opened = new Set<string>();
 
   const planning = () => canEdit && view === 'plan';
   const setAwareness = () => awareness.setLocalStateField('user', canEdit ? { name: myName || 'Planer', color: myColor } : null);
@@ -225,39 +324,34 @@ export function mountPlan(o: PlanOptions): PlanHandle {
     }
   }
 
-  /** Name fürs Eintragen: gemerkt oder einmal fragen. */
-  function askName(): Promise<string | null> {
-    if (myName) return Promise.resolve(myName);
-    return new Promise(resolve => {
-      const input = el('input', { type: 'text', placeholder: 'Vor- und Nachname', autocomplete: 'name', maxlength: '60', 'aria-label': 'Dein Name', value: account.user?.name || '' }) as HTMLInputElement;
-      const ok = el('button', { type: 'submit', class: 't boxed' }, 'Weiter');
-      const form = el('form', { class: 'pl-name-form' }, input, ok);
-      const d = dialog('Dein Name', form);
-      let done = false;
-      form.addEventListener('submit', e => {
-        e.preventDefault();
-        const name = cleanName(input.value);
-        if (!name) { input.focus(); return; }
-        setMyName(name);
-        done = true;
-        d.close();
-        resolve(name);
-      });
-      d.addEventListener('close', () => { if (!done) resolve(null); });
-      setTimeout(() => input.focus(), 30);
-    });
-  }
-
   function setMyName(name: string) {
     myName = name;
-    store.set('md:plan-name', name);
+    saveName(name);
     setAwareness();
   }
 
-  async function signup(shift: string, task: string) {
-    const name = await askName();
-    if (!name) return;
-    await act({ type: 'signup', block: shift, task, name }, `t:${shift}|${task}`);
+  /** Name für Umfragen: gemerkt oder einmal fragen (am Knopf). */
+  function withName(anchor: HTMLElement, run: (name: string) => void) {
+    if (myName) { run(myName); return; }
+    popForm(anchor, { value: '', placeholder: 'Dein Name', button: 'Weiter', submit: n => { setMyName(n); run(n); } });
+  }
+
+  /**
+   * Freien Platz angetippt: Name steht schon drin (der eigene, solange man in
+   * dieser Schicht noch nicht steht), ändern heißt jemand anderen eintragen.
+   */
+  function signup(anchor: HTMLElement, shift: string, task: string, mineHere: boolean) {
+    popForm(anchor, {
+      value: mineHere ? '' : myName,
+      placeholder: mineHere || myName ? 'Name' : 'Dein Name',
+      button: 'Eintragen',
+      submit: name => {
+        // Noch kein eigener Name: der erste Eintrag ist man selbst.
+        if (!myName && !mineHere) setMyName(name);
+        const other = mineHere || name.toLowerCase() !== myName.toLowerCase();
+        act({ type: 'signup', block: shift, task, name, other }, `t:${shift}|${task}`);
+      },
+    });
   }
 
   async function unsign(s: Signup, asPlanner = false) {
@@ -265,24 +359,36 @@ export function mountPlan(o: PlanOptions): PlanHandle {
     await act({ type: 'unsign', signup: s.id }, `s:${s.id}`, asPlanner);
   }
 
-  async function vote(p: PlanPoll, option: string) {
-    const name = await askName();
-    if (!name) return;
-    const cur = localPicks.get(p.id)?.picks ?? myVote(p)?.picks ?? {};
-    const next: Record<string, Pick> = p.multi ? { ...cur } : Object.fromEntries(Object.entries(cur).filter(([k, v]) => k === option || v !== 1));
-    // Antippen schaltet weiter: nichts → ja → (vielleicht →) nichts.
-    const now = cur[option];
-    if (!now) next[option] = 1;
-    else if (now === 1 && p.maybe) next[option] = 2;
-    else delete next[option];
-    if (!p.multi && next[option] === 1) for (const k of Object.keys(next)) if (k !== option && next[k] === 1) delete next[k];
-    const entry = { picks: next, n: (localPicks.get(p.id)?.n ?? 0) + 1 };
-    localPicks.set(p.id, entry);
-    render();
-    const ok = await act({ type: 'vote', block: p.id, name, picks: next }, `v:${p.id}`);
-    const latest = localPicks.get(p.id);
-    if (latest && (latest.n === entry.n || !ok)) localPicks.delete(p.id);
-    render();
+  /** Eigenen Namen ändern: in den Einstellungen und an allen eigenen Einträgen dieses Plans. */
+  function rename(anchor: HTMLElement) {
+    popForm(anchor, {
+      value: myName, placeholder: 'Dein Name', button: 'Ändern',
+      submit: name => {
+        if (name === myName) return;
+        setMyName(name);
+        act({ type: 'rename', name }, 'rename');
+      },
+    });
+  }
+
+  function vote(anchor: HTMLElement, p: PlanPoll, option: string) {
+    withName(anchor, async name => {
+      const cur = localPicks.get(p.id)?.picks ?? myVote(p)?.picks ?? {};
+      const next: Record<string, Pick> = { ...cur };
+      // Antippen schaltet weiter: nichts → ja → (vielleicht →) nichts.
+      const now = cur[option];
+      if (!now) next[option] = 1;
+      else if (now === 1 && p.maybe) next[option] = 2;
+      else delete next[option];
+      if (!p.multi && next[option] === 1) for (const k of Object.keys(next)) if (k !== option && next[k] === 1) delete next[k];
+      const entry = { picks: next, n: (localPicks.get(p.id)?.n ?? 0) + 1 };
+      localPicks.set(p.id, entry);
+      render();
+      const ok = await act({ type: 'vote', block: p.id, name, picks: next }, `v:${p.id}`);
+      const latest = localPicks.get(p.id);
+      if (latest && (latest.n === entry.n || !ok)) localPicks.delete(p.id);
+      render();
+    });
   }
 
   const isMine = (pid: string) => myPids.includes(pid);
@@ -366,15 +472,15 @@ export function mountPlan(o: PlanOptions): PlanHandle {
     if (planning()) {
       h.append(
         field('meta:title', meta.title, v => setMeta(ydoc, { title: v }), { class: 'pl-title-input', placeholder: 'Titel', 'aria-label': 'Titel', maxlength: '120' }),
-        el('div', { class: 'pl-place' }, svgIcon(ICON.pin), field('meta:place', meta.place, v => setMeta(ydoc, { place: v }), { placeholder: 'Ort', 'aria-label': 'Ort', maxlength: '120' })),
-        field('meta:info', meta.info, v => setMeta(ydoc, { info: v }), { class: 'pl-info-input', placeholder: 'Beschreibung', 'aria-label': 'Beschreibung' }, true),
+        field('meta:info', meta.info, v => setMeta(ydoc, { info: v }), { class: 'pl-info-input', placeholder: 'Beschreibung, Ort, Treffpunkt …', 'aria-label': 'Beschreibung' }, true),
       );
-      const closed = el('label', { class: 'pl-check' }, el('input', { type: 'checkbox', ...(meta.closed ? { checked: '' } : {}) }), 'Eintragen geschlossen');
-      closed.querySelector('input')!.addEventListener('change', e => change(() => setMeta(ydoc, { closed: (e.target as HTMLInputElement).checked })));
-      h.append(el('div', { class: 'pl-settings' }, closed));
+      if (meta.closed) h.append(el('p', { class: 'pl-closed' }, 'Eintragen geschlossen'));
+      // Ältere Pläne hatten ein eigenes Feld „Ort“: wandert in die Beschreibung.
+      if (meta.place) queueMicrotask(() => change(() => setMeta(ydoc, { info: `${meta.place}\n${meta.info}`.trim(), place: '' })));
       return h;
     }
     h.append(el('h1', { class: 'pl-title' }, meta.title || (created ? 'Dienstplan' : 'Neuer Dienstplan')));
+    // Ort gibt es nur noch bei älteren Plänen (heute steht er in der Beschreibung).
     if (meta.place) h.append(el('p', { class: 'pl-place-text' }, svgIcon(ICON.pin), meta.place));
     if (meta.info.trim()) h.append(richText(meta.info.trim(), 'pl-info'));
     return h;
@@ -406,9 +512,8 @@ export function mountPlan(o: PlanOptions): PlanHandle {
         bar.append(seg);
       }
       if (myName && (mine.length || polls.some(p => myVote(p)))) {
-        const who = el('button', { type: 'button', class: 'pl-me' }, `Du: ${myName}`);
-        who.title = 'Namen ändern (für neue Einträge)';
-        who.addEventListener('click', () => { myName = ''; askName().then(n => { if (!n) myName = store.get('md:plan-name') || ''; render(); }); });
+        const who = el('button', { type: 'button', class: 'pl-me', title: 'Namen ändern' }, `Du: ${myName}`);
+        who.addEventListener('click', () => rename(who));
         bar.append(who);
       }
       if (bar.childNodes.length) out.push(bar);
@@ -444,6 +549,11 @@ export function mountPlan(o: PlanOptions): PlanHandle {
       const addP = el('button', { type: 'button', class: 't boxed' }, '+ Umfrage');
       addP.addEventListener('click', () => change(() => { const id = addPoll(ydoc, { options: ['', ''] }); focusLater(`${id}:title`); }));
       add.append(addS, addP);
+      if (!blocks.length) {
+        const ai = el('button', { type: 'button', class: 't pl-ai-btn' }, 'Mit KI erstellen');
+        ai.addEventListener('click', aiPrompt);
+        add.append(ai);
+      }
       out.push(add);
     } else if (!shown && !(polls.length && filter === 'all')) {
       out.push(el('p', { class: 'pl-empty' }, filter === 'mine' ? 'Du hast dich noch nirgends eingetragen.' : filter === 'free' ? 'Alles belegt.' : 'Noch keine Schichten.'));
@@ -452,12 +562,15 @@ export function mountPlan(o: PlanOptions): PlanHandle {
   }
 
   let focusTarget: string | null = null;
-  function focusLater(key: string) {
+  function focusLater(key: string, scroll = true) {
     focusTarget = key;
     requestAnimationFrame(() => requestAnimationFrame(() => {
       const t = focusTarget && root.querySelector<HTMLInputElement>(`[data-f="${CSS.escape(focusTarget)}"]`);
       focusTarget = null;
-      if (t) { t.focus(); t.scrollIntoView({ block: 'center', behavior: 'smooth' }); }
+      if (!t) return;
+      t.focus();
+      if (scroll) t.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      if (t.type === 'time') { try { t.showPicker?.(); } catch { /* nicht überall erlaubt */ } }
     }));
   }
 
@@ -468,7 +581,7 @@ export function mountPlan(o: PlanOptions): PlanHandle {
       if (last) {
         const len = minutes(last.start, last.end);
         const start = last.end || last.start;
-        id = duplicateShift(ydoc, last.id, { title: last.title ? nextTitle(last.title) : '', start, end: len && start ? addMinutes(start, len) : '' });
+        id = duplicateShift(ydoc, last.id, { title: last.title ? nextTitle(last.title) : '', start, end: len && start ? addMinutes(start, len) : '', note: '' });
       } else {
         id = addShift(ydoc, { title: 'Schicht 1', date: today(), need: 1 });
       }
@@ -498,24 +611,24 @@ export function mountPlan(o: PlanOptions): PlanHandle {
       const people = el('div', { class: 'pl-people' });
       for (const x of list) {
         const mine = isMine(x.pid);
+        const added = !!x.by && isMine(x.by);
         const slot = el('span', { class: `pl-slot${mine ? ' me' : ''}` }, x.name);
-        if (mine && !closed) slot.append(iconButton(ICON.x, 'Austragen', () => unsign(x), busy.has(`s:${x.id}`) ? 'busy' : ''));
+        if ((mine || added) && !closed) slot.append(iconButton(ICON.x, mine ? 'Austragen' : `${x.name} austragen`, () => unsign(x), busy.has(`s:${x.id}`) ? 'busy' : ''));
         else if (canEdit) slot.append(iconButton(ICON.x, `${x.name} austragen`, () => unsign(x, true), 'quiet'));
         people.append(slot);
       }
       const freeN = t.need - list.length;
       if (freeN > 0) {
-        const can = !closed && !mineHere;
         const key = `t:${s.id}|${t.id}`;
         const show = Math.min(freeN, 3);
         for (let i = 0; i < show; i++) {
           const label = i === show - 1 && freeN > show ? `frei +${freeN - show + 1}` : 'frei';
           const b = el('button', { type: 'button', class: 'pl-slot free' }, label);
-          if (!can) b.disabled = true;
+          if (closed) b.disabled = true;
           else {
             b.title = 'Eintragen';
             b.disabled = busy.has(key);
-            b.addEventListener('click', () => signup(s.id, t.id));
+            b.addEventListener('click', () => signup(b, s.id, t.id, mineHere));
           }
           people.append(b);
         }
@@ -528,10 +641,38 @@ export function mountPlan(o: PlanOptions): PlanHandle {
 
   // ── Schicht: Planen ───────────────────────────────────────────────────────
 
+  /** Uhrzeitfeld, oder solange leer ein „+ Uhrzeit“ (ein leeres Feld sähe in Safari schon ausgefüllt aus). */
+  function timeField(s: PlanShift, k: 'start' | 'end'): HTMLElement {
+    const key = `${s.id}:${k}`;
+    if (!s[k] && !opened.has(key)) {
+      const b = el('button', { type: 'button', class: 't pl-add-time' }, k === 'start' ? '+ Uhrzeit' : '+ Ende');
+      b.addEventListener('click', () => { opened.add(key); render(); focusLater(key, false); });
+      return b;
+    }
+    const i = el('input', { type: 'time', value: s[k], 'aria-label': k === 'start' ? 'Beginn' : 'Ende', step: '300' }) as HTMLInputElement;
+    i.dataset.f = key;
+    i.addEventListener('change', () => change(() => updateBlock(ydoc, s.id, k === 'start' && !i.value ? { start: '', end: '' } : { [k]: i.value })));
+    i.addEventListener('blur', () => { if (!i.value && opened.delete(key)) scheduleRender(); });
+    return i;
+  }
+
+  function noteField(id: string, note: string): HTMLElement | null {
+    if (!note && !opened.has(`${id}:note`)) return null;
+    const f = field(`${id}:note`, note, v => updateBlock(ydoc, id, { note: v }), { class: 'pl-note-input', placeholder: 'Notiz', 'aria-label': 'Notiz' }, true);
+    f.addEventListener('blur', () => { if (!f.value.trim() && opened.delete(`${id}:note`)) scheduleRender(); });
+    return f;
+  }
+
+  const noteItem = (id: string, note: string): [string, () => void] | null =>
+    note || opened.has(`${id}:note`) ? null : ['Notiz', () => { opened.add(`${id}:note`); render(); focusLater(`${id}:note`, false); }];
+
   function shiftEditor(s: PlanShift, byTask: Map<string, Signup[]>): HTMLElement {
     const card = el('section', { class: 'pl-card pl-shift editing' });
     const more = iconButton(ICON.more, 'Mehr', () => {
-      menu('right', [
+      const items: [string, () => void, string?][] = [];
+      const note = noteItem(s.id, s.note);
+      if (note) items.push(note);
+      items.push(
         ['Duplizieren', () => change(() => { const id = duplicateShift(ydoc, s.id, { title: s.title ? nextTitle(s.title) : '', start: s.end || s.start, end: s.end ? addMinutes(s.end, minutes(s.start, s.end)) : '' }); if (id) focusLater(`${id}:title`); })],
         ['Am nächsten Tag', () => change(() => { const id = duplicateShift(ydoc, s.id, { date: nextDay(s.date) }); if (id) focusLater(`${id}:title`); })],
         ['Löschen', async () => {
@@ -539,7 +680,8 @@ export function mountPlan(o: PlanOptions): PlanHandle {
           if (n && !(await ask('Schicht löschen?', `${n === 1 ? 'Eine Person ist' : `${n} Personen sind`} eingetragen.`, 'Löschen'))) return;
           change(() => removeBlock(ydoc, s.id));
         }, 'danger'],
-      ]);
+      );
+      popMenu(more, items);
     });
     card.append(el('div', { class: 'pl-edit-row' },
       field(`${s.id}:title`, s.title, v => updateBlock(ydoc, s.id, { title: v }), { class: 'pl-h3-input', placeholder: 'Schicht', 'aria-label': 'Name der Schicht', maxlength: '120' }),
@@ -548,14 +690,11 @@ export function mountPlan(o: PlanOptions): PlanHandle {
     const date = el('input', { type: 'date', value: s.date, 'aria-label': 'Datum' }) as HTMLInputElement;
     date.dataset.f = `${s.id}:date`;
     date.addEventListener('change', () => change(() => updateBlock(ydoc, s.id, { date: date.value })));
-    const time = (k: 'start' | 'end') => {
-      const i = el('input', { type: 'time', value: s[k], 'aria-label': k === 'start' ? 'Beginn' : 'Ende', step: '300' }) as HTMLInputElement;
-      i.dataset.f = `${s.id}:${k}`;
-      i.addEventListener('change', () => change(() => updateBlock(ydoc, s.id, { [k]: i.value })));
-      return i;
-    };
-    card.append(el('div', { class: 'pl-edit-row pl-when-edit' }, date, time('start'), el('span', { class: 'pl-dash' }, '–'), time('end')));
-    card.append(field(`${s.id}:note`, s.note, v => updateBlock(ydoc, s.id, { note: v }), { class: 'pl-note-input', placeholder: 'Notiz', 'aria-label': 'Notiz' }, true));
+    const when = el('div', { class: 'pl-edit-row pl-when-edit' }, date, timeField(s, 'start'));
+    if (s.start) when.append(...(s.end || opened.has(`${s.id}:end`) ? [el('span', { class: 'pl-dash' }, '–')] : []), timeField(s, 'end'));
+    card.append(when);
+    const note = noteField(s.id, s.note);
+    if (note) card.append(note);
 
     const rows = el('div', { class: 'pl-tasks' });
     for (const t of s.tasks) {
@@ -622,7 +761,7 @@ export function mountPlan(o: PlanOptions): PlanHandle {
       const pick = mine[opt.id];
       const b = el('button', { type: 'button', class: `pl-option${pick === 1 ? ' yes' : pick === 2 ? ' maybe' : ''}`, role: p.multi ? 'checkbox' : 'radio', 'aria-checked': pick === 1 ? 'true' : pick === 2 ? 'mixed' : 'false' });
       if (closed) b.disabled = true;
-      b.addEventListener('click', () => vote(p, opt.id));
+      b.addEventListener('click', () => vote(b, p, opt.id));
       const box = el('span', { class: `pl-box${p.multi ? '' : ' round'}` });
       box.innerHTML = pick === 1 ? ICON.check : pick === 2 ? ICON.maybe : '';
       const fill = el('span', { class: 'pl-fill' });
@@ -640,16 +779,21 @@ export function mountPlan(o: PlanOptions): PlanHandle {
     const votes = votesOf(ydoc, p.id);
     const card = el('section', { class: 'pl-card pl-poll editing' });
     const more = iconButton(ICON.more, 'Mehr', () => {
-      menu('right', [['Löschen', async () => {
+      const items: [string, () => void, string?][] = [];
+      const note = noteItem(p.id, p.note);
+      if (note) items.push(note);
+      items.push(['Löschen', async () => {
         if (votes.length && !(await ask('Umfrage löschen?', `${votes.length === 1 ? 'Eine Antwort geht' : `${votes.length} Antworten gehen`} verloren.`, 'Löschen'))) return;
         change(() => removeBlock(ydoc, p.id));
-      }, 'danger']]);
+      }, 'danger']);
+      popMenu(more, items);
     });
     card.append(el('div', { class: 'pl-edit-row' },
       field(`${p.id}:title`, p.title, v => updateBlock(ydoc, p.id, { title: v }), { class: 'pl-h3-input', placeholder: 'Frage', 'aria-label': 'Frage', maxlength: '120' }),
       more,
     ));
-    card.append(field(`${p.id}:note`, p.note, v => updateBlock(ydoc, p.id, { note: v }), { class: 'pl-note-input', placeholder: 'Notiz', 'aria-label': 'Notiz' }, true));
+    const note = noteField(p.id, p.note);
+    if (note) card.append(note);
     const list = el('div', { class: 'pl-options' });
     for (const opt of p.options) {
       const n = votes.filter(v => v.picks[opt.id]).length;
@@ -675,6 +819,112 @@ export function mountPlan(o: PlanOptions): PlanHandle {
     return card;
   }
 
+  // ── Drucken: Aushang auf einer Seite ──────────────────────────────────────
+  // Eigene, schlichte Fassung nur fürs Papier: Tage, Schichten als Tabelle,
+  // freie Plätze als Linie zum Reinschreiben. Passt sie nicht auf eine
+  // A4-Seite, kommen zwei Spalten und dann eine kleinere Schrift.
+
+  let printEl: HTMLElement | null = null;
+  let pageStyle: HTMLStyleElement | null = null;
+
+  function buildPrint(): HTMLElement {
+    const meta = planMeta(ydoc);
+    const blocks = planBlocks(ydoc);
+    const byTask = signupsByTask(ydoc);
+    const wrap = el('div', { class: 'pl-print' });
+    wrap.append(el('h1', {}, meta.title || 'Dienstplan'));
+    const info = [meta.place, meta.info.trim()].filter(Boolean).join('\n');
+    if (info) wrap.append(richText(info, 'pp-info'));
+    const cols = el('div', { class: 'pp-cols' });
+    let day: string | null = null;
+    let dayBox: HTMLElement | null = null;
+    const shifts = blocks.filter((b): b is PlanShift => b.type === 'shift');
+    // Mehrere Tage: Wochentag auch an jeder Schicht (in der zweiten Spalte fehlt sonst die Überschrift).
+    const multiDay = new Set(shifts.map(s => s.date)).size > 1;
+    const short = (d: string) => (d ? new Date(`${d}T12:00:00Z`).toLocaleDateString('de-DE', { weekday: 'short', timeZone: 'UTC' }) : '');
+    for (const s of shifts) {
+      if (s.date !== day || !dayBox) {
+        day = s.date;
+        dayBox = el('section', { class: 'pp-day' }, el('h2', {}, dayLabel(s.date)));
+        cols.append(dayBox);
+      }
+      const table = el('table', { class: 'pp-shift' });
+      const head = [[multiDay ? short(s.date) : '', timeRange(s)].filter(Boolean).join(' '), s.title].filter(Boolean).join('  ·  ') || 'Schicht';
+      table.append(el('thead', {}, el('tr', {}, el('th', { colspan: '2' }, head))));
+      const tb = el('tbody');
+      const single = s.tasks.length === 1 && !s.tasks[0].name;
+      for (const t of s.tasks) {
+        const names = el('td', { class: 'pp-names' });
+        const list = byTask.get(`${s.id}|${t.id}`) || [];
+        list.forEach((x, i) => names.append(...(i ? [', '] : []), el('span', { class: 'pp-name' }, x.name)));
+        for (let i = list.length; i < t.need; i++) names.append(el('span', { class: 'pp-free' }));
+        tb.append(el('tr', {}, el('td', { class: 'pp-task' }, single ? '' : t.name || 'Aufgabe'), names));
+      }
+      table.append(tb);
+      // Schicht nicht über zwei Spalten bzw. Seiten zerreißen.
+      dayBox.append(el('div', { class: 'pp-keep' }, table));
+    }
+    const polls = blocks.filter((b): b is PlanPoll => b.type === 'poll');
+    if (polls.length) {
+      const sec = el('section', { class: 'pp-day pp-polls' }, el('h2', {}, polls.length === 1 ? 'Umfrage' : 'Umfragen'));
+      for (const p of polls) {
+        const votes = votesOf(ydoc, p.id);
+        const ul = el('ul');
+        for (const opt of p.options) {
+          const yes = votes.filter(v => v.picks[opt.id] === 1).map(v => v.name);
+          const maybe = votes.filter(v => v.picks[opt.id] === 2).map(v => `${v.name} (?)`);
+          ul.append(el('li', {}, el('b', {}, `${opt.label || 'Antwort'}: ${yes.length}`), [...yes, ...maybe].length ? ` – ${[...yes, ...maybe].join(', ')}` : ''));
+        }
+        sec.append(el('div', { class: 'pp-keep' }, el('h3', {}, p.title || 'Umfrage'), ul));
+      }
+      cols.append(sec);
+    }
+    wrap.append(cols);
+    return wrap;
+  }
+
+  /** Größte Schrift, bei der alles auf eine Seite passt (erst eine, dann zwei Spalten). */
+  function fit(wrap: HTMLElement) {
+    const mm = 96 / 25.4;
+    const pageW = 190 * mm, pageH = 275 * mm;
+    Object.assign(wrap.style, { position: 'absolute', left: '-10000px', top: '0', width: `${pageW}px`, display: 'block' });
+    let best: { cols: number; size: number } | null = null;
+    for (const cols of [1, 2]) {
+      wrap.dataset.cols = String(cols);
+      for (let size = 11; size >= 6.5; size -= 0.5) {
+        wrap.style.fontSize = `${size}pt`;
+        if (wrap.scrollHeight <= pageH) {
+          if (!best || size > best.size + 0.75) best = { cols, size };
+          break;
+        }
+      }
+    }
+    const pick = best ?? { cols: 2, size: 8 };
+    wrap.dataset.cols = String(pick.cols);
+    wrap.style.fontSize = `${pick.size}pt`;
+    for (const k of ['position', 'left', 'top', 'width', 'display'] as const) wrap.style[k] = '';
+  }
+
+  function beforePrint() {
+    afterPrint();
+    printEl = buildPrint();
+    document.body.append(printEl);
+    fit(printEl);
+    pageStyle = el('style', {}, '@page { size: A4 portrait; margin: 10mm; }');
+    document.head.append(pageStyle);
+    document.body.classList.add('plan-printing');
+  }
+
+  function afterPrint() {
+    printEl?.remove();
+    pageStyle?.remove();
+    printEl = pageStyle = null;
+    document.body.classList.remove('plan-printing');
+  }
+
+  addEventListener('beforeprint', beforePrint);
+  addEventListener('afterprint', afterPrint);
+
   render();
   local.then(() => { if (!o.exists && canEdit) focusLater('meta:title'); });
 
@@ -688,8 +938,10 @@ export function mountPlan(o: PlanOptions): PlanHandle {
       setAwareness();
       render();
     },
-    setName(name) {
-      if (name && !store.get('md:plan-name')) { myName = name; setAwareness(); }
+    setName() {
+      myName = settingsName();
+      setAwareness();
+      render();
     },
     reconnect() {
       provider?.disconnect();
@@ -700,21 +952,20 @@ export function mountPlan(o: PlanOptions): PlanHandle {
       local.then(() => provider?.connect());
     },
     menuItems() {
-      const items: MenuItem[] = [['Drucken (.pdf)', () => {
-        const before = view;
-        view = 'sign';
-        filter = 'all';
-        render();
-        requestAnimationFrame(() => { print(); view = before; render(); });
-      }]];
+      const items: MenuItem[] = [['Drucken (.pdf)', () => print()]];
       if (canEdit && created) {
         const closed = planMeta(ydoc).closed;
         items.push([closed ? 'Eintragen öffnen' : 'Eintragen schließen', () => change(() => setMeta(ydoc, { closed: !closed }))]);
       }
+      items.push(['Mit KI erstellen', aiPrompt]);
       return items;
     },
     destroy() {
       destroyed = true;
+      openPop?.close();
+      afterPrint();
+      removeEventListener('beforeprint', beforePrint);
+      removeEventListener('afterprint', afterPrint);
       removeEventListener('pointerup', release, true);
       removeEventListener('pointercancel', release, true);
       provider?.disconnect();
@@ -753,7 +1004,9 @@ export function startPlanStart() {
     const own = list.filter(r => r.own), other = list.filter(r => !r.own);
     const newBtn = el('button', { type: 'button', class: 't boxed' }, NEW.plan[0]);
     newBtn.addEventListener('click', NEW.plan[1]);
-    main.replaceChildren(el('header', { class: 'pl-head' }, el('h1', { class: 'pl-title' }, 'Dienstpläne'), newBtn));
+    const aiBtn = el('button', { type: 'button', class: 't' }, 'Mit KI erstellen');
+    aiBtn.addEventListener('click', aiPrompt);
+    main.replaceChildren(el('header', { class: 'pl-head' }, el('h1', { class: 'pl-title' }, 'Dienstpläne'), el('div', { class: 'pl-start-actions' }, aiBtn, newBtn)));
     const section = (title: string, items: typeof list) => {
       if (!items.length) return;
       main.append(el('h2', { class: 'pl-day' }, title));
@@ -769,3 +1022,4 @@ export function startPlanStart() {
   recent.onChange(draw);
   account.sync().then(changed => { if (changed) draw(); });
 }
+

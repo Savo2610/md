@@ -83,10 +83,13 @@ export async function plansApi(req: Request, env: Env, parts: string[]): Promise
     const editor = !!editKey && (await stub.checkKey(editKey));
     if (editKey && !editor) return fail(401, 'Keine Berechtigung zum Planen.');
     if (!pids.length && !editor) return fail(400, 'Schlüssel fehlt.');
-    if (!['signup', 'unsign', 'vote'].includes(String(body.type))) return fail(400, 'Unbekannte Aktion.');
+    if (!['signup', 'unsign', 'vote', 'rename'].includes(String(body.type))) return fail(400, 'Unbekannte Aktion.');
+    if (body.type === 'rename' && !pids.length) return fail(400, 'Schlüssel fehlt.');
     // Planer tragen andere ein: jede Eintragung bekommt eine eigene Kennung.
     const act = editor && body.type === 'signup' ? [`a${randomId(12)}`] : pids;
-    const r = await stub.planAction(JSON.stringify(body), act, editor);
+    // Umbenennen betrifft nur die eigenen Einträge, auch für Planer.
+    const asEditor = editor && body.type !== 'rename';
+    const r = await stub.planAction(JSON.stringify(body), body.type === 'rename' ? pids : act, asEditor);
     if (!r.ok) return fail(r.status || 409, r.error || "Ging nicht.");
     return json(r);
   }
@@ -160,7 +163,7 @@ const POLL_SCHEMA = {
 };
 
 const OPS_DOC = `Operations (applied in order, all or nothing):
-- {"op":"set_plan","title"?,"info"?,"place"?,"closed"?}  closed=true stops sign-ups
+- {"op":"set_plan","title"?,"info"?,"closed"?}  closed=true stops sign-ups
 - {"op":"add_shift", ...shift fields, "ref"?}  returns id and task ids
 - {"op":"add_poll", ...poll fields, "ref"?}  returns id and option ids
 - {"op":"update","id","title"?,"note"?,"date"?,"start"?,"end"?,"multi"?,"maybe"?}  shift or poll
@@ -179,8 +182,7 @@ const TOOLS = [
       type: 'object',
       properties: {
         title: { type: 'string' },
-        info: { type: 'string', description: 'Description shown above the shifts (plain text, line breaks kept)' },
-        place: { type: 'string' },
+        info: { type: 'string', description: 'Description shown above the shifts: place, meeting point, contact (plain text, line breaks kept)' },
         shifts: { type: 'array', items: SHIFT_SCHEMA },
         polls: { type: 'array', items: POLL_SCHEMA },
         send_to_julian: { type: 'boolean', description: `Also put the plan into ${INBOX_NAME}'s list (he runs this service). Only if your user agreed.` },
