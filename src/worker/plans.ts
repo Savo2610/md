@@ -23,7 +23,7 @@ import { INBOX, INBOX_NAME } from './agents';
 import { fail, ip, json, readJson } from './http';
 
 /** Eigene Adresse für Dienstpläne (leitet nach md.veerka.mp/plan weiter, nur /mcp antwortet direkt). */
-export const PLAN_HOST = 'dienst.veerka.mp';
+export const PLAN_HOST = 'plan.veerka.mp';
 const CANONICAL = 'https://md.veerka.mp';
 
 /** Links zeigen auf md (dort liegen Schlüssel, Konto und App), auch wenn die Anfrage über die Plan-Adresse kam. */

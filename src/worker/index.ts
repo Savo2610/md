@@ -73,7 +73,7 @@
 //   POST   /api/me/memos/<id>/doc    Memo als md-Dokument (verknüpft), liefert { doc, url }
 //
 // Weitere Domains: memos.veerka.mp → /memos, board.veerka.mp und wb.veerka.mp
-// → neues Board, pack.veerka.mp → Packliste, dienst.veerka.mp → Dienstpläne
+// → neues Board, pack.veerka.mp → Packliste, plan.veerka.mp → Dienstpläne
 // (dort antworten /mcp und /api/plans direkt).
 
 import { render } from '../shared/render';
