@@ -821,39 +821,35 @@ export function mountPlan(o: PlanOptions): PlanHandle {
 
   // ── Drucken: Aushang auf einer Seite ──────────────────────────────────────
   // Eigene, schlichte Fassung nur fürs Papier: Tage, Schichten als Tabelle,
-  // freie Plätze als Linie zum Reinschreiben. Passt sie nicht auf eine
-  // A4-Seite, kommen zwei Spalten und dann eine kleinere Schrift.
+  // freie Plätze als Linie zum Reinschreiben. Die Ausrichtung wählt man erst
+  // im Druckdialog, darum entstehen zwei fertige Fassungen (hochkant 1–2
+  // Spalten, quer 2–4), jede mit der größten Schrift, die auf eine Seite
+  // passt. Die Spalten verteilen wir selbst (Safari druckt CSS-Spalten
+  // einspaltig), gleich hoch und in der Reihenfolge des Plans.
 
   let printEl: HTMLElement | null = null;
   let pageStyle: HTMLStyleElement | null = null;
 
-  function buildPrint(): HTMLElement {
+  /** Kopf (Titel, Beschreibung) und die Bausteine: Schichten (die erste eines Tages mit Überschrift), Umfragen. */
+  function printParts(): { head: HTMLElement; items: HTMLElement[] } {
     const meta = planMeta(ydoc);
     const blocks = planBlocks(ydoc);
     const byTask = signupsByTask(ydoc);
-    // Außen der Container (seine Breite ist die Seitenbreite), innen der Inhalt.
-    const outer = el('div', { class: 'pl-print' });
-    const wrap = el('div', { class: 'pp-inner' });
-    outer.append(wrap);
-    wrap.append(el('h1', {}, meta.title || 'Dienstplan'));
+    const head = el('div', { class: 'pp-head' }, el('h1', {}, meta.title || 'Dienstplan'));
     const info = [meta.place, meta.info.trim()].filter(Boolean).join('\n');
-    if (info) wrap.append(richText(info, 'pp-info'));
-    const cols = el('div', { class: 'pp-cols' });
-    let day: string | null = null;
-    let dayBox: HTMLElement | null = null;
+    if (info) head.append(richText(info, 'pp-info'));
+    const items: HTMLElement[] = [];
     const shifts = blocks.filter((b): b is PlanShift => b.type === 'shift');
-    // Mehrere Tage: Wochentag auch an jeder Schicht (in der zweiten Spalte fehlt sonst die Überschrift).
+    // Mehrere Tage: Wochentag auch an jeder Schicht (oben in einer Spalte fehlt sonst der Tag).
     const multiDay = new Set(shifts.map(s => s.date)).size > 1;
     const short = (d: string) => (d ? new Date(`${d}T12:00:00Z`).toLocaleDateString('de-DE', { weekday: 'short', timeZone: 'UTC' }) : '');
+    let day: string | null = null;
     for (const s of shifts) {
-      if (s.date !== day || !dayBox) {
-        day = s.date;
-        dayBox = el('section', { class: 'pp-day' }, el('h2', {}, dayLabel(s.date)));
-        cols.append(dayBox);
-      }
+      const item = el('div', { class: 'pp-keep' });
+      if (s.date !== day) { day = s.date; item.append(el('h2', {}, dayLabel(s.date))); }
       const table = el('table', { class: 'pp-shift' });
-      const head = [[multiDay ? short(s.date) : '', timeRange(s)].filter(Boolean).join(' '), s.title].filter(Boolean).join('  ·  ') || 'Schicht';
-      table.append(el('thead', {}, el('tr', {}, el('th', { colspan: '2' }, head))));
+      const title = [[multiDay ? short(s.date) : '', timeRange(s)].filter(Boolean).join(' '), s.title].filter(Boolean).join('  ·  ') || 'Schicht';
+      table.append(el('thead', {}, el('tr', {}, el('th', { colspan: '2' }, title))));
       const tb = el('tbody');
       const single = s.tasks.length === 1 && !s.tasks[0].name;
       for (const t of s.tasks) {
@@ -864,75 +860,114 @@ export function mountPlan(o: PlanOptions): PlanHandle {
         tb.append(el('tr', {}, el('td', { class: 'pp-task' }, single ? '' : t.name || 'Aufgabe'), names));
       }
       table.append(tb);
-      // Schicht nicht über zwei Spalten bzw. Seiten zerreißen.
-      dayBox.append(el('div', { class: 'pp-keep' }, table));
+      item.append(table);
+      items.push(item);
     }
     const polls = blocks.filter((b): b is PlanPoll => b.type === 'poll');
-    if (polls.length) {
-      const sec = el('section', { class: 'pp-day pp-polls' }, el('h2', {}, polls.length === 1 ? 'Umfrage' : 'Umfragen'));
-      for (const p of polls) {
-        const votes = votesOf(ydoc, p.id);
-        const ul = el('ul');
-        for (const opt of p.options) {
-          const yes = votes.filter(v => v.picks[opt.id] === 1).map(v => v.name);
-          const maybe = votes.filter(v => v.picks[opt.id] === 2).map(v => `${v.name} (?)`);
-          ul.append(el('li', {}, el('b', {}, `${opt.label || 'Antwort'}: ${yes.length}`), [...yes, ...maybe].length ? ` – ${[...yes, ...maybe].join(', ')}` : ''));
-        }
-        sec.append(el('div', { class: 'pp-keep' }, el('h3', {}, p.title || 'Umfrage'), ul));
+    polls.forEach((p, n) => {
+      const votes = votesOf(ydoc, p.id);
+      const item = el('div', { class: 'pp-keep' });
+      if (!n) item.append(el('h2', {}, polls.length === 1 ? 'Umfrage' : 'Umfragen'));
+      const ul = el('ul');
+      for (const opt of p.options) {
+        const yes = votes.filter(v => v.picks[opt.id] === 1).map(v => v.name);
+        const maybe = votes.filter(v => v.picks[opt.id] === 2).map(v => `${v.name} (?)`);
+        ul.append(el('li', {}, el('b', {}, `${opt.label || 'Antwort'}: ${yes.length}`), [...yes, ...maybe].length ? ` – ${[...yes, ...maybe].join(', ')}` : ''));
       }
-      cols.append(sec);
+      item.append(el('h3', {}, p.title || 'Umfrage'), ul);
+      items.push(item);
+    });
+    return { head, items };
+  }
+
+  /** Bausteine der Reihe nach auf n Spalten, so dass die höchste Spalte möglichst niedrig ist. */
+  function split(heights: number[], n: number): number[][] {
+    const groups = (limit: number) => {
+      const out: number[][] = [[]];
+      let sum = 0;
+      heights.forEach((h, i) => {
+        if (sum + h > limit && out[out.length - 1].length) { out.push([]); sum = 0; }
+        out[out.length - 1].push(i);
+        sum += h;
+      });
+      return out;
+    };
+    let lo = Math.max(0, ...heights), hi = heights.reduce((a, b) => a + b, 0);
+    for (let k = 0; k < 30 && hi - lo > 0.5; k++) {
+      const mid = (lo + hi) / 2;
+      if (groups(mid).length <= n) hi = mid; else lo = mid;
     }
-    wrap.append(cols);
-    return outer;
+    return groups(hi);
   }
 
   /**
-   * Größte Schrift, bei der alles auf eine Seite passt. Die Ausrichtung wählt
-   * man erst im Druckdialog, darum beide: hochkant 1–2 Spalten, quer 2–4.
-   * Die Spalten gleichen sich in der Höhe aus, Schichten bleiben ganz. Was
-   * gilt, entscheidet das CSS über die Breite der Seite (@container): Safari
-   * kennt beim Drucken keine Ausrichtung per @media (orientation).
+   * Eine fertige Fassung für eine Seite (Maße des bedruckbaren Bereichs in
+   * mm). Probiert die Spaltenzahlen, nimmt die größte Schrift, die passt;
+   * mehr Spalten nur, wenn die Schrift dadurch spürbar größer wird.
    */
-  function fit(outer: HTMLElement) {
-    const mm = 96 / 25.4;
-    const wrap = outer.querySelector<HTMLElement>('.pp-inner')!;
-    Object.assign(outer.style, { position: 'absolute', left: '-10000px', top: '0', display: 'block' });
-    const cols = wrap.querySelector<HTMLElement>('.pp-cols')!;
-    const best = (w: number, h: number, options: number[]) => {
-      outer.style.width = `${w * mm}px`;
-      let pick: { n: number; size: number } | null = null;
-      for (const n of options) {
-        cols.style.columnCount = String(n);
-        for (let size = 16; size >= 6; size -= 0.5) {
-          wrap.style.fontSize = `${size}pt`;
-          if (wrap.scrollHeight <= h * mm) {
-            // Mehr Spalten nur, wenn die Schrift dadurch spürbar größer wird.
-            if (!pick || size > pick.size + 0.75) pick = { n, size };
-            break;
-          }
-        }
-      }
-      return pick ?? { n: options[options.length - 1], size: 6 };
+  function layout(host: HTMLElement, wmm: number, hmm: number, options: number[], cls: string): HTMLElement {
+    const mm = 96 / 25.4, gap = 7;
+    host.style.width = `${wmm * mm}px`;
+    const measure = (n: number, size: number) => {
+      const { head, items } = printParts();
+      const col = el('div', { class: 'pp-col' });
+      col.style.width = `${((wmm - gap * (n - 1)) / n) * mm}px`;
+      col.append(...items);
+      const inner = el('div', { class: 'pp-inner' }, head, col);
+      inner.style.fontSize = `${size}pt`;
+      host.replaceChildren(inner);
+      const heights = items.map(x => x.getBoundingClientRect().height);
+      const groups = split(heights, n);
+      const tallest = Math.max(0, ...groups.map(g => g.reduce((a, i) => a + heights[i], 0)));
+      return { fits: head.getBoundingClientRect().height + tallest <= hmm * mm, groups, head, items };
     };
-    // A4 mit Safaris Rand (12,7 mm) und Platz für dessen Kopf- und Fußzeile:
-    // Safari druckt mit eigenen Rändern, egal was @page sagt. Lieber etwas
-    // kleiner als eine zweite Seite.
-    const portrait = best(182, 252, [1, 2]);
-    const landscape = best(268, 165, [2, 3, 4]);
+    let pick: { n: number; size: number } | null = null;
+    for (const n of options) {
+      // Größte passende Schrift in halben Punkten, per Halbierung gesucht.
+      let lo = 11, hi = 32; // 5,5 pt … 16 pt
+      if (!measure(n, lo / 2).fits) continue;
+      while (lo < hi) { const mid = Math.ceil((lo + hi) / 2); if (measure(n, mid / 2).fits) lo = mid; else hi = mid - 1; }
+      const size = lo / 2;
+      if (!pick || size > pick.size + 0.75) pick = { n, size };
+    }
+    if (!pick) {
+      // Zu viel für eine Seite: einspaltig in lesbarer Größe über mehrere
+      // Seiten (Spalten über Seiten hinweg bringt Safari durcheinander).
+      const { head, items } = printParts();
+      const inner = el('div', { class: `pp-inner pp-flow ${cls}` }, head, ...items);
+      inner.style.fontSize = '10pt';
+      host.replaceChildren();
+      return inner;
+    }
+    const { n, size } = pick;
+    const { groups, head, items } = measure(n, size);
+    const grid = el('div', { class: 'pp-grid' });
+    grid.style.gridTemplateColumns = `repeat(${n}, minmax(0, 1fr))`;
+    for (let c = 0; c < n; c++) grid.append(el('div', { class: 'pp-col' }, ...(groups[c] || []).map(i => items[i])));
+    const inner = el('div', { class: `pp-inner ${cls}` }, head, grid);
+    inner.style.fontSize = `${size}pt`;
+    host.replaceChildren();
+    return inner;
+  }
+
+  function buildPrint(): HTMLElement {
+    const outer = el('div', { class: 'pl-print' });
+    Object.assign(outer.style, { position: 'absolute', left: '-10000px', top: '0', display: 'block' });
+    document.body.append(outer);
+    // Gemessen in Safari (WebKit): Es legt die Druckseite schmaler an als das
+    // Papier und verkleinert dann (A4 hochkant etwa 160 mm breit, quer etwa
+    // 240 mm). Mit diesen Maßen passt es dort; Chrome nimmt das ganze Blatt,
+    // da wird es nur breiter und damit kürzer.
+    const portrait = layout(outer, 156, 228, [1, 2], 'pp-p');
+    const landscape = layout(outer, 234, 152, [2, 3, 4], 'pp-l');
+    outer.replaceChildren(portrait, landscape);
     for (const k of ['position', 'left', 'top', 'display', 'width'] as const) outer.style[k] = '';
-    wrap.style.fontSize = '';
-    cols.style.columnCount = '';
-    outer.style.setProperty('--pp-cols-p', String(portrait.n));
-    outer.style.setProperty('--pp-size-p', `${portrait.size}pt`);
-    outer.style.setProperty('--pp-cols-l', String(landscape.n));
-    outer.style.setProperty('--pp-size-l', `${landscape.size}pt`);
+    return outer;
   }
 
   function beforePrint() {
     afterPrint();
     printEl = buildPrint();
-    document.body.append(printEl);
-    fit(printEl);
     // Kein fester Seitentyp: sonst bietet der Druckdialog kein Querformat an.
     pageStyle = el('style', {}, '@page { margin: 10mm; }');
     document.head.append(pageStyle);
