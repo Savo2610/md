@@ -83,13 +83,13 @@ export async function plansApi(req: Request, env: Env, parts: string[]): Promise
     const editor = !!editKey && (await stub.checkKey(editKey));
     if (editKey && !editor) return fail(401, 'Keine Berechtigung zum Planen.');
     if (!pids.length && !editor) return fail(400, 'Schlüssel fehlt.');
-    if (!['signup', 'unsign', 'vote', 'rename'].includes(String(body.type))) return fail(400, 'Unbekannte Aktion.');
+    if (!['signup', 'unsign', 'vote', 'rename', 'comment', 'uncomment'].includes(String(body.type))) return fail(400, 'Unbekannte Aktion.');
     if (body.type === 'rename' && !pids.length) return fail(400, 'Schlüssel fehlt.');
     // Planer tragen andere ein: jede Eintragung bekommt eine eigene Kennung.
     const act = editor && body.type === 'signup' ? [`a${randomId(12)}`] : pids;
     // Umbenennen betrifft nur die eigenen Einträge, auch für Planer.
-    const asEditor = editor && body.type !== 'rename';
-    const r = await stub.planAction(JSON.stringify(body), body.type === 'rename' ? pids : act, asEditor);
+    const asEditor = editor && body.type !== 'rename' && body.type !== 'comment';
+    const r = await stub.planAction(JSON.stringify(body), body.type === 'rename' || body.type === 'comment' ? pids : act, asEditor);
     if (!r.ok) return fail(r.status || 409, r.error || "Ging nicht.");
     return json(r);
   }
