@@ -52,6 +52,23 @@ export function isRandomId(id: string): boolean {
   return /^[a-z0-9]{10}$/.test(id) && /\d/.test(id) && /[a-z]/.test(id);
 }
 
+/**
+ * Bearbeitungsschlüssel für Links (#edit=…): Buchstaben und Ziffern, 8 Zeichen
+ * = 62^8 ≈ 2 · 10^14. Raten geht nur über den Server; selbst mit 1000
+ * Versuchen pro Sekunde dauerte das im Schnitt Jahrtausende.
+ */
+export function randomKey(length = 8): string {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+  const out: string[] = [];
+  // 248 = 4 · 62: Werte darüber verwerfen, sonst wären die ersten Zeichen häufiger.
+  while (out.length < length) {
+    for (const b of crypto.getRandomValues(new Uint8Array(length * 2))) {
+      if (b < 248 && out.length < length) out.push(alphabet[b % 62]);
+    }
+  }
+  return out.join('');
+}
+
 export function randomToken(bytes = 24): string {
   return b64urlEncode(crypto.getRandomValues(new Uint8Array(bytes)));
 }

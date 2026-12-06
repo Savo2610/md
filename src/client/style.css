@@ -1459,7 +1459,8 @@ body.is-plan #bar { background: var(--bg); backdrop-filter: none; -webkit-backdr
 .pl-check input { accent-color: var(--accent); width: 15px; height: 15px; margin: 0; }
 
 .pl-edit-row { display: flex; align-items: center; gap: 8px; }
-.plan.planning input.pl-h3-input { font-size: 17px; font-weight: 700; }
+.plan.planning input.pl-h3-input, .plan.planning textarea.pl-h3-input { font-size: 17px; font-weight: 700; }
+.plan.planning textarea.pl-h3-input { resize: none; overflow: hidden; line-height: 1.35; }
 .pl-when-edit { margin: 8px 0 4px; flex-wrap: wrap; gap: 6px; }
 .pl-dash { color: var(--muted); }
 .plan.planning textarea.pl-note-input { font-size: 14.5px; color: var(--fg-soft); }
@@ -1539,7 +1540,6 @@ body.is-plan #bar { background: var(--bg); backdrop-filter: none; -webkit-backdr
 
 .pl-add-time { font-size: 14px; padding: 6px 8px; color: var(--muted); }
 .pl-closed { margin: 8px 0 0; font-size: 14px; color: var(--warning); }
-.pl-ai-btn { font-size: 14.5px; margin-left: auto; }
 .pl-start-actions { display: flex; align-items: center; gap: 4px; }
 .pl-ai { display: grid; gap: 10px; }
 .pl-ai-text { width: 100%; border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; background: var(--bg); color: var(--fg); font: 14px/1.5 var(--mono); resize: vertical; }
@@ -1586,6 +1586,19 @@ body.is-plan #bar { background: var(--bg); backdrop-filter: none; -webkit-backdr
 .plan.planning .pl-tf-wrap input.pl-df { width: 6.6em; }
 .plan.planning .pl-tf-wrap input.pl-tf:hover, .plan.planning .pl-tf-wrap input.pl-tf:focus { border: 0; background: none; }
 .pl-tf-wrap .pl-tf-btn { width: 26px; height: 28px; }
+.pl-times {
+  display: grid; width: 9.5rem; max-height: 15rem; overflow-y: auto; overscroll-behavior: contain;
+  margin: -4px; padding: 4px; scrollbar-width: thin;
+}
+.pl-times button {
+  display: flex; justify-content: space-between; gap: 10px; appearance: none; border: 0; background: none; text-align: left;
+  padding: 5px 8px; border-radius: 4px; font: inherit; font-size: 14px; font-variant-numeric: tabular-nums; color: var(--fg); cursor: pointer;
+}
+.pl-times button:hover, .pl-times button.on { background: var(--soft); }
+.pl-times button.near { font-weight: 700; }
+.pl-times-len { color: var(--muted); font-size: 13px; }
+.pl-add-native { position: relative; display: inline-flex; align-items: center; cursor: pointer; }
+.pl-add-native input.pl-time-ghost { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; margin: 0; padding: 0; border: 0; cursor: pointer; }
 .pl-picker { position: absolute; left: 0; bottom: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; border: 0; padding: 0; }
 .pl-night { margin-left: 6px; font-size: .85em; color: var(--muted); }
 .pl-when-edit .pl-night { margin-left: 2px; font-size: 13.5px; }
@@ -1635,3 +1648,96 @@ body.is-plan #bar { background: var(--bg); backdrop-filter: none; -webkit-backdr
 .pl-pop-comment textarea:focus { border-color: var(--accent); outline: none; }
 .pl-pop-comment .t.boxed { align-self: flex-end; }
 @media print { .pl-comments { display: none; } }
+
+/* ── Dienstplan am Handy: wie eine App ─────────────────────────────────────
+   Leiste unten (Alle · Frei · Meine · Planen), + unten rechts beim Planen,
+   Eintragen im Blatt von unten, größere Flächen zum Antippen. */
+.pl-tabbar, .pl-fab { display: none; }
+.pl-sheet-when { margin: -6px 0 14px; color: var(--muted); font-size: 15px; font-variant-numeric: tabular-nums; }
+.pl-sheet-me {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%;
+  appearance: none; border: 0; border-radius: 10px; padding: 15px 16px; margin-bottom: 12px;
+  background: var(--fg); color: var(--bg); font: inherit; font-size: 17px; font-weight: 700; cursor: pointer;
+}
+.pl-sheet-name { font-weight: 400; opacity: .75; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pl-sheet-known { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.pl-sheet-known button {
+  appearance: none; border: 1px solid var(--line); border-radius: 8px; background: none; color: var(--fg);
+  padding: 9px 14px; font: inherit; font-size: 16px; cursor: pointer;
+}
+.pl-sheet-form { display: flex; gap: 8px; }
+.pl-sheet-form input {
+  flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 8px; padding: 11px 12px;
+  background: var(--bg); color: var(--fg); font: inherit; font-size: 16px;
+}
+.pl-sheet-form input:focus { border-color: var(--accent); outline: none; }
+.pl-sheet-form .t.boxed { padding: 0 16px; }
+.pl-start-empty { display: flex; flex-direction: column; align-items: center; gap: 14px; margin: 72px 0; color: var(--muted); text-align: center; }
+.pl-start-empty .pl-ico { width: 44px; height: 44px; color: var(--faint); }
+.pl-start-empty .pl-ico svg { stroke-width: 1.1; }
+.pl-start-empty p { margin: 0; }
+
+@media (max-width: 600px) {
+  .plan { padding-top: calc(var(--bar) + env(safe-area-inset-top) + 20px); }
+  .plan.has-tabbar { padding-bottom: calc(40vh + 64px + env(safe-area-inset-bottom)); }
+  .plan.has-tabbar .pl-tabs, .plan.has-tabbar .pl-filter { display: none; }
+  .plan.has-tabbar .pl-bar:not(:has(.pl-stats, .pl-me)) { display: none; }
+  .pl-day { top: calc(var(--bar) + env(safe-area-inset-top)); }
+
+  .pl-tabbar {
+    display: flex; position: fixed; left: 0; right: 0; bottom: 0; z-index: 30;
+    padding: 0 max(4px, env(safe-area-inset-right)) env(safe-area-inset-bottom) max(4px, env(safe-area-inset-left));
+    background: var(--bg); border-top: 1px solid var(--line);
+  }
+  .pl-tabbar button {
+    flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 3px;
+    appearance: none; border: 0; background: none; padding: 9px 2px 8px; color: var(--muted);
+    font-size: 11.5px; line-height: 1.2; cursor: pointer; -webkit-tap-highlight-color: transparent;
+  }
+  .pl-tabbar .pl-ico { width: 23px; height: 23px; color: inherit; }
+  .pl-tabbar button[aria-selected="true"] { color: var(--fg); font-weight: 700; }
+  .pl-tab-count { margin-left: 4px; font-variant-numeric: tabular-nums; color: var(--accent); }
+  .pl-tabbar button[data-tab="mine"] .pl-tab-count { color: inherit; }
+
+  .pl-fab {
+    display: flex; align-items: center; justify-content: center;
+    position: fixed; right: 16px; bottom: calc(64px + 16px + env(safe-area-inset-bottom)); z-index: 30;
+    width: 56px; height: 56px; padding: 0; appearance: none; border: 0; border-radius: 16px;
+    background: var(--fg); color: var(--bg); box-shadow: var(--shadow); cursor: pointer;
+  }
+  .pl-fab svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+  .plan:not(.has-tabbar) .pl-fab { bottom: calc(20px + env(safe-area-inset-bottom)); }
+  body.is-plan #toast { bottom: calc(76px + env(safe-area-inset-bottom)); }
+  body.is-plan:has(.pl-fab) #toast { bottom: calc(150px + env(safe-area-inset-bottom)); }
+
+  /* Tag in eigener Zeile, darunter Beginn – Ende */
+  .pl-when-edit > input[type="date"] { flex: 1 1 100%; }
+  .pl-when-edit > input[type="time"] { flex: 1 1 0; min-width: 0; }
+  .pl-when-edit > .pl-add-time { flex: none; }
+
+  /* Antippen: mindestens 40 px */
+  .pl-slot { min-height: 40px; padding: 6px 12px; font-size: 16px; }
+  .pl-slot.free { min-width: 64px; justify-content: center; }
+  .pl-slot .pl-icon { width: 32px; height: 32px; margin: -4px -2px -4px 0; }
+  .pl-card-more, .plan .pl-head-end .pl-icon { width: 36px; height: 36px; margin: -6px -8px -6px 0; }
+  .pl-stepper .pl-icon { width: 38px; height: 36px; }
+  .pl-option { min-height: 48px; }
+  .pl-card { border-radius: 10px; }
+
+  /* Eintragen in der Liste: Plätze als Raster, gleich breit */
+  .pl-people { gap: 8px; }
+
+  /* Startseite: Knöpfe unten, wo der Daumen ist */
+  .pl-start .pl-head { display: block; }
+  .pl-start .pl-title { font-size: 30px; }
+  .pl-start-actions {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; gap: 10px;
+    padding: 10px 16px calc(12px + env(safe-area-inset-bottom));
+    background: var(--bg); border-top: 1px solid var(--line);
+  }
+  .pl-start-actions .t { flex: none; padding: 14px 12px; font-size: 16px; border-radius: 10px; white-space: nowrap; }
+  .pl-start-actions .t.boxed { flex: 1; background: var(--fg); color: var(--bg); border-color: var(--fg); font-weight: 700; }
+  .pl-start { padding-bottom: calc(110px + env(safe-area-inset-bottom)); }
+  .pl-start-empty { min-height: calc(100dvh - var(--bar) - 260px); justify-content: center; margin: 0; }
+  .pl-list-row { padding: 15px 0; font-size: 17px; }
+}

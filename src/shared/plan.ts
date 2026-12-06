@@ -408,6 +408,32 @@ export function duplicateShift(doc: Y.Doc, id: string, fields: Partial<ShiftInpu
   return addShift(doc, { title: s.title, date: s.date, start: s.start, end: s.end, note: s.note, tasks: s.tasks.map(t => ({ name: t.name, need: t.need })), ...fields });
 }
 
+/**
+ * Nach Aufgabe geplant: Teilen sich mehrere Aufgaben eine Schicht (etwa aus
+ * der Ordnung nach Zeit), bekommen alle außer `keep` eine eigene Schicht mit
+ * denselben Angaben (samt Eintragungen). Danach lässt sich die Zeit von
+ * `keep` ändern, ohne dass sich die der anderen mitändert.
+ */
+export function detachTasks(doc: Y.Doc, shift: string, keep: string): string | null {
+  const b = blockMap(doc, shift);
+  if (!b || b.get('type') === 'poll') return null;
+  const s = readBlock(shift, b) as PlanShift;
+  const others = s.tasks.filter(t => t.id !== keep);
+  if (!others.length || others.length === s.tasks.length) return null;
+  const id = addShift(doc, { title: s.title, date: s.date, start: s.start, end: s.end, note: s.note, tasks: others.map(t => ({ name: t.name, need: t.need })) });
+  if (!id) return null;
+  const nb = blockMap(doc, id)!;
+  const moved = (readBlock(id, nb) as PlanShift).tasks;
+  const signups = doc.getMap<Signup>('signups');
+  others.forEach((t, i) => {
+    // Gleiche Sortierzeit: Die Aufgabe bleibt, wo sie war.
+    (nb.get('tasks') as Y.Map<Y.Map<unknown>>).get(moved[i].id)?.set('at', t.at);
+    for (const [k, x] of [...signups.entries()]) if (x?.block === shift && x.task === t.id) signups.set(k, { ...x, block: id, task: moved[i].id });
+    (b.get('tasks') as Y.Map<unknown>).delete(t.id);
+  });
+  return id;
+}
+
 export function setMeta(doc: Y.Doc, fields: Record<string, unknown>) {
   const m = doc.getMap<unknown>('meta');
   if (fields.title !== undefined) m.set('title', cleanLine(fields.title, MAX_TITLE));
