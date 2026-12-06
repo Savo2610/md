@@ -1680,8 +1680,8 @@ body.is-plan #bar { background: var(--bg); backdrop-filter: none; -webkit-backdr
 @media (max-width: 600px) {
   .plan { padding-top: calc(var(--bar) + env(safe-area-inset-top) + 20px); }
   .plan.has-tabbar { padding-bottom: calc(40vh + 64px + env(safe-area-inset-bottom)); }
-  .plan.has-tabbar .pl-tabs, .plan.has-tabbar .pl-filter { display: none; }
-  .plan.has-tabbar .pl-bar:not(:has(.pl-stats, .pl-me)) { display: none; }
+  .plan.has-tabbar .pl-tabs, .plan.tabbar-filter .pl-filter { display: none; }
+  .plan.tabbar-filter .pl-bar:not(:has(.pl-stats, .pl-me)) { display: none; }
   .pl-day { top: calc(var(--bar) + env(safe-area-inset-top)); }
 
   .pl-tabbar {
