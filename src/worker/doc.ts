@@ -37,7 +37,7 @@ import { titleOf } from '../shared/render';
 import { boardMarkdown, MAX_ITEMS } from '../shared/board';
 import { packMarkdown, MAX_PACK_ITEMS } from '../shared/pack';
 import { applyAction, applyOps, MAX_BLOCKS, planJson, planMarkdown, type PlanActionInput, type PlanOp } from '../shared/plan';
-import { isRandomId, randomDigits, randomToken, timingSafeEqual } from './crypto';
+import { isRandomId, randomDigits, randomKey, randomToken, timingSafeEqual } from './crypto';
 import { registry, type Env } from './env';
 
 export const MSG_SYNC = 0;
@@ -219,7 +219,7 @@ export class Doc extends DurableObject<Env> {
       CREATE TABLE updates (id INTEGER PRIMARY KEY AUTOINCREMENT, data BLOB);
     `);
     const now = Date.now();
-    const editKey = from?.editKey ?? randomToken(18);
+    const editKey = from?.editKey ?? randomKey();
     const ownerKey = from ? from.ownerKey : randomToken(18);
     const meta = {
       id, created: from?.created ?? now, updated: now, accessed: now, editKey, ...(ownerKey ? { ownerKey } : {}),

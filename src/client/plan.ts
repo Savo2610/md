@@ -17,8 +17,8 @@ import { $, el, store, dialog, ask, recent, menu, ago, type MenuItem } from './u
 import { account, accountItems } from './account';
 import { toolMenu, NEW } from './nav';
 import {
-  addOption, addPoll, addShift, addTask, cleanDate, cleanName, cleanTime, dayLabel, duplicateShift, duration, isNight, minutes, planBlocks, planMarkdown, planMeta,
-  removeBlock, removeOption, removeTask, setMeta, signupsByTask, taskGroups, commentsOf, moveTask, moveOption, movePoll, moveGroup, MAX_COMMENT, timeRange, updateBlock, updateOption, updateTask, votesOf,
+  addOption, addPoll, addShift, addTask, cleanDate, detachTasks, cleanName, cleanTime, dayLabel, duplicateShift, duration, isNight, minutes, planBlocks, planMarkdown, planMeta,
+  removeBlock, removeOption, removeTask, setMeta, signupsByTask, planSignups, taskGroups, commentsOf, moveTask, moveOption, movePoll, moveGroup, MAX_COMMENT, timeRange, updateBlock, updateOption, updateTask, votesOf,
   MAX_NEED, type PlanPoll, type PlanShift, type PlanTask, type Pick, type Signup, type TaskGroup,
 } from '../shared/plan';
 import type { EditorStatus, Peer } from './editor';
@@ -64,6 +64,10 @@ const ICON = {
   clock: '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3l2 1.5"/></svg>',
   calendar: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.5h10v8.5H3z M3 7h10 M5.5 3v3 M10.5 3v3"/></svg>',
   pin: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 14s4.5-4.2 4.5-7.5a4.5 4.5 0 0 0-9 0C3.5 9.8 8 14 8 14z"/><circle cx="8" cy="6.5" r="1.5"/></svg>',
+  list: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 4h8M5.5 8h8M5.5 12h8M2.5 4h.01M2.5 8h.01M2.5 12h.01"/></svg>',
+  free: '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="11" rx="2.5" stroke-dasharray="2.2 2"/></svg>',
+  person: '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="5.5" r="2.7"/><path d="M2.8 13.8c.6-2.6 2.7-4.1 5.2-4.1s4.6 1.5 5.2 4.1"/></svg>',
+  pencil: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10.5 3l2.5 2.5-7.5 7.5H3v-2.5z"/></svg>',
 };
 
 // ── Wer bin ich ─────────────────────────────────────────────────────────────
@@ -110,6 +114,22 @@ const shortDay = (date: string) => {
   const wd = new Date(`${date}T12:00:00Z`).toLocaleDateString('de-DE', { weekday: 'short', timeZone: 'UTC' }).replace(/\.$/, '');
   return `${wd} ${date.slice(8, 10)}.${date.slice(5, 7)}.`;
 };
+
+/** Schmaler Bildschirm (Handy): Leiste unten, Blätter von unten. */
+const narrow = () => matchMedia('(max-width: 600px)').matches;
+
+/**
+ * Blatt von unten über der Tastatur halten (sonst schiebt sie sich am Handy
+ * darüber, wenn man im Blatt tippt).
+ */
+function aboveKeyboard(d: HTMLDialogElement) {
+  const vv = window.visualViewport;
+  if (!vv) return;
+  const fit = () => { d.style.marginBottom = `${Math.max(0, innerHeight - vv.height - vv.offsetTop)}px`; };
+  vv.addEventListener('resize', fit);
+  vv.addEventListener('scroll', fit);
+  d.addEventListener('close', () => { vv.removeEventListener('resize', fit); vv.removeEventListener('scroll', fit); });
+}
 
 /** Am Handy die Auswahl des Telefons (Rädchen, Kalender), am Rechner Tippen. */
 const touch = () => matchMedia('(pointer: coarse)').matches;
@@ -164,6 +184,44 @@ function addDays(date: string, n: number): string {
   d.setUTCDate(d.getUTCDate() + n);
   return d.toISOString().slice(0, 10);
 }
+
+/**
+ * Beim Tippen formatieren, der Doppelpunkt kommt von selbst: „9“ → „09:“,
+ * „12“ → „12:“, „123“ → „12:3“, „1230“ → „12:30“. Minuten ab 6 sind Einer.
+ */
+export function maskTime(raw: string): string {
+  const d = raw.replace(/\D/g, '').slice(0, 4);
+  if (!d) return '';
+  // Stunde einstellig, wenn sie nicht zweistellig sein kann (3–9, oder 24–29).
+  const one = /^[3-9]/.test(d) || (d.length >= 2 && Number(d.slice(0, 2)) > 23);
+  if (!one && d.length < 2) return d;
+  const h = one ? `0${d[0]}` : d.slice(0, 2);
+  let m = d.slice(one ? 1 : 2, one ? 3 : 4);
+  if (/^[6-9]/.test(m)) m = `0${m[0]}`;
+  return `${h}:${m}`;
+}
+
+/** Ebenso fürs Datum: „1“ → „1“, „12“ → „12.“, „1212“ → „12.12.“, dann das Jahr. */
+export function maskDate(raw: string): string {
+  const d = raw.replace(/\D/g, '').slice(0, 8);
+  if (!d) return '';
+  let i = 0;
+  const part = (first: RegExp) => {
+    if (i >= d.length) return '';
+    if (first.test(d[i])) { i += 1; return `0${d[i - 1]}`; }
+    const p = d.slice(i, i + 2);
+    i += p.length;
+    return p;
+  };
+  const day = part(/[4-9]/);
+  if (day.length < 2) return day;
+  const month = part(/[2-9]/);
+  if (month.length < 2) return `${day}.${month}`;
+  return `${day}.${month}.${d.slice(i, i + 4)}`;
+}
+
+/** Uhrzeiten zur Auswahl: alle halbe Stunde. */
+const TIMES = Array.from({ length: 48 }, (_, k) => `${String(Math.floor(k / 2)).padStart(2, '0')}:${k % 2 ? '30' : '00'}`);
 
 /**
  * Tippfeld wie ein Zahlenschloss: Reinklicken markiert alles, und steht schon
@@ -453,6 +511,54 @@ export function mountPlan(o: PlanOptions): PlanHandle {
     });
   }
 
+  /**
+   * Handy: Blatt von unten. Ein Tippen trägt einen selbst ein; darunter, wen
+   * man hier schon eingetragen hat (ein Tippen), und ein Feld für andere.
+   */
+  function signSheet(s: PlanShift, t: PlanTask, mineHere: boolean) {
+    // Wer in dieser Schicht schon steht (auch bei einer anderen Aufgabe), geht nicht noch mal.
+    const taken = new Set(planSignups(ydoc).filter(x => x.block === s.id).map(x => x.name.toLowerCase()));
+    const body = el('div', { class: 'pl-sheet' });
+    const when = [shortDay(s.date), timeRange(s), isNight(s.start) ? 'nachts' : ''].filter(Boolean).join(' · ');
+    if (when) body.append(el('p', { class: 'pl-sheet-when' }, when));
+    const d = dialog([t.name, s.title].filter(Boolean).join(' · ') || 'Eintragen', body);
+    d.classList.add('pl-sheet-dlg');
+    aboveKeyboard(d);
+    const go = async (name: string) => {
+      d.close();
+      if (!myName && !mineHere) setMyName(name);
+      const other = mineHere || name.toLowerCase() !== myName.toLowerCase();
+      const res = await act({ type: 'signup', block: s.id, task: t.id, name, other }, `t:${s.id}|${t.id}`);
+      if (res) navigator.vibrate?.(12);
+    };
+    if (myName && !mineHere && !taken.has(myName.toLowerCase())) {
+      const me = el('button', { type: 'button', class: 'pl-sheet-me' }, el('span', {}, 'Mich eintragen'), el('span', { class: 'pl-sheet-name' }, myName));
+      me.addEventListener('click', () => go(myName));
+      body.append(me);
+    }
+    const known = [...new Set(planSignups(ydoc).filter(x => x.by && isMine(x.by)).map(x => x.name))].filter(n => !taken.has(n.toLowerCase()));
+    if (known.length) {
+      const row = el('div', { class: 'pl-sheet-known' });
+      for (const n of known.slice(0, 8)) {
+        const b = el('button', { type: 'button' }, n);
+        b.addEventListener('click', () => go(n));
+        row.append(b);
+      }
+      body.append(row);
+    }
+    const input = el('input', { type: 'text', placeholder: myName ? 'Andere Person' : 'Dein Name', autocomplete: 'name', maxlength: '60', enterkeyhint: 'done', 'aria-label': myName ? 'Andere Person' : 'Dein Name' }) as HTMLInputElement;
+    const form = el('form', { class: 'pl-sheet-form' }, input, el('button', { type: 'submit', class: 't boxed' }, 'Eintragen'));
+    form.addEventListener('submit', e => {
+      e.preventDefault();
+      const v = cleanName(input.value);
+      if (!v) { input.focus(); return; }
+      go(v);
+    });
+    body.append(form);
+    // Ohne Namen gleich tippen; sonst keine Tastatur, die das Blatt verdeckt.
+    if (!myName) setTimeout(() => input.focus(), 30);
+  }
+
   async function unsign(s: Signup, asPlanner = false) {
     if (asPlanner && !(await ask(`${s.name} austragen?`, '', 'Austragen'))) return;
     await act({ type: 'unsign', signup: s.id }, `s:${s.id}`, asPlanner);
@@ -549,9 +655,15 @@ export function mountPlan(o: PlanOptions): PlanHandle {
     const meta = planMeta(ydoc);
     o.onTitle(meta.title);
     root.classList.toggle('planning', planning());
+    root.classList.remove('has-tabbar');
     // Beim Ersetzen meldet der Browser „Feld verlassen“: das zählt nicht.
     rendering = true;
+    // Offene Uhrzeit-Auswahl am Feld mit dem Fokus: danach wieder auf.
+    const relist = focusKey && openPop?.anchor.contains(active) ? focusKey : null;
     root.replaceChildren(header(meta), ...body(meta));
+    // Fenster an einem Knopf, den es nicht mehr gibt: zu.
+    if (openPop && !openPop.anchor.isConnected) openPop.close();
+    if (relist) listOnFocus = relist;
 
     if (focusKey) {
       const again = root.querySelector<HTMLInputElement>(`[data-f="${CSS.escape(focusKey)}"]`);
@@ -563,6 +675,7 @@ export function mountPlan(o: PlanOptions): PlanHandle {
       }
     }
     rendering = false;
+    if (relist && listOnFocus === relist) listOnFocus = null;
     if (Math.abs(window.scrollY - scrollY) > 1) window.scrollTo(0, scrollY);
   }
 
@@ -684,22 +797,62 @@ export function mountPlan(o: PlanOptions): PlanHandle {
     }
 
     if (planning()) {
+      // Handy: + unten rechts (mit dem Daumen), fragt Schicht oder Umfrage.
+      const fab: HTMLButtonElement = el('button', { type: 'button', class: 'pl-fab', title: 'Hinzufügen', 'aria-label': 'Hinzufügen' });
+      fab.innerHTML = ICON.plus;
+      fab.addEventListener('click', () => popMenu(fab, [
+        [byGroup ? 'Neue Aufgabe' : 'Neue Schicht', () => (byGroup ? newGroup() : newShift(shifts[shifts.length - 1]))],
+        ['Neue Umfrage', () => change(() => { const id = addPoll(ydoc, { options: ['', ''] }); focusLater(`${id}:title`); })],
+      ]));
+      out.push(fab);
       const add = el('div', { class: 'pl-add' });
       const addS = el('button', { type: 'button', class: 't boxed' }, byGroup ? '+ Aufgabe' : '+ Schicht');
       addS.addEventListener('click', () => (byGroup ? newGroup() : newShift(shifts[shifts.length - 1])));
       const addP = el('button', { type: 'button', class: 't boxed' }, '+ Umfrage');
       addP.addEventListener('click', () => change(() => { const id = addPoll(ydoc, { options: ['', ''] }); focusLater(`${id}:title`); }));
       add.append(addS, addP);
-      if (!blocks.length) {
-        const ai = el('button', { type: 'button', class: 't pl-ai-btn' }, 'Mit KI erstellen');
-        ai.addEventListener('click', () => openAi(true));
-        add.append(ai);
-      }
       out.push(add);
     } else if (!shown && !(polls.length && filter === 'all')) {
       out.push(el('p', { class: 'pl-empty' }, filter === 'mine' ? 'Du hast dich noch nirgends eingetragen.' : filter === 'free' ? 'Alles belegt.' : 'Noch keine Schichten.'));
     }
+    const bar = tabBar(shifts, byTask);
+    if (bar) out.push(bar);
     return out;
+  }
+
+  /**
+   * Handy: Leiste unten, mit dem Daumen erreichbar. Alle · Frei · Meine, für
+   * Planer dazu „Planen“ (oben sind Ansicht und Filter dann ausgeblendet).
+   */
+  function tabBar(shifts: PlanShift[], byTask: Map<string, Signup[]>): HTMLElement | null {
+    if (!shifts.length && !canEdit) return null;
+    const now = today();
+    let free = 0, mine = 0;
+    for (const s of shifts) {
+      const past = !!s.date && s.date < now;
+      for (const t of s.tasks) {
+        const list = byTask.get(`${s.id}|${t.id}`) || [];
+        if (!past) free += Math.max(0, t.need - list.length);
+        mine += list.filter(x => isMine(x.pid)).length;
+      }
+    }
+    const nav = el('nav', { class: 'pl-tabbar', role: 'tablist', 'aria-label': 'Ansicht' });
+    const tab = (key: string, label: string, icon: string, count: number, on: boolean, run: () => void) => {
+      const b = el('button', { type: 'button', role: 'tab', 'aria-selected': String(on) }, svgIcon(icon), el('span', { class: 'pl-tab-label' }, label, count ? el('span', { class: 'pl-tab-count' }, String(count)) : ''));
+      b.dataset.tab = key;
+      b.addEventListener('click', () => { if (on) { scrollTo({ top: 0, behavior: 'smooth' }); return; } run(); render(); scrollTo({ top: 0 }); });
+      nav.append(b);
+    };
+    const sign = !planning();
+    if (shifts.length) {
+      const pick = (f: typeof filter) => () => { filter = f; if (view !== 'sign') { view = 'sign'; store.set(viewKey, view); } };
+      tab('all', 'Alle', ICON.list, 0, sign && filter === 'all', pick('all'));
+      tab('free', 'Frei', ICON.free, free, sign && filter === 'free', pick('free'));
+      tab('mine', 'Meine', ICON.person, mine, sign && filter === 'mine', pick('mine'));
+    } else tab('all', 'Ansehen', ICON.list, 0, sign, () => { view = 'sign'; store.set(viewKey, view); });
+    if (canEdit) tab('plan', 'Planen', ICON.pencil, 0, !sign, () => { view = 'plan'; store.set(viewKey, view); });
+    root.classList.add('has-tabbar');
+    return nav;
   }
 
   let focusTarget: string | null = null;
@@ -777,7 +930,7 @@ export function mountPlan(o: PlanOptions): PlanHandle {
         else {
           b.title = 'Eintragen';
           b.disabled = busy.has(key);
-          b.addEventListener('click', () => signup(b, s.id, t.id, mineHere));
+          b.addEventListener('click', () => (narrow() ? signSheet(s, t, mineHere) : signup(b, s.id, t.id, mineHere)));
         }
         people.append(b);
       }
@@ -864,38 +1017,111 @@ export function mountPlan(o: PlanOptions): PlanHandle {
 
   // ── Planen: Felder ────────────────────────────────────────────────────────
 
+  /** Nach „+ Uhrzeit“: dieses Feld zeigt beim Reinkommen gleich die Auswahl. */
+  let listOnFocus: string | null = null;
+
+  /**
+   * Auswahl unter dem Uhrzeitfeld (halbstündlich). Mit `from` (Ende einer
+   * Schicht) ab dem Beginn, mit Dauer daneben. Das Feld behält den Fokus,
+   * man kann weitertippen; Pfeiltasten wählen, Enter übernimmt.
+   */
+  function timeList(wrap: HTMLElement, input: HTMLInputElement, from: string, pick: (v: string) => void) {
+    const box = el('div', { class: 'pl-times', role: 'listbox', 'aria-label': 'Uhrzeiten' });
+    box.addEventListener('mousedown', e => e.preventDefault());
+    const times = from ? Array.from({ length: 47 }, (_, k) => addMinutes(from, (k + 1) * 30)) : TIMES;
+    const items = times.map(t => {
+      const b = el('button', { type: 'button', role: 'option', tabindex: '-1' }, el('span', {}, t));
+      if (from) b.append(el('span', { class: 'pl-times-len' }, duration(minutes(from, t) || 24 * 60)));
+      b.dataset.t = t;
+      b.addEventListener('click', () => pick(t));
+      box.append(b);
+      return b;
+    });
+    const close = popover(wrap, box);
+    let active = -1;
+    const show = (k: number, center = false) => {
+      const b = items[k];
+      if (!b) return;
+      box.scrollTop = center ? b.offsetTop - box.clientHeight / 2 + b.offsetHeight / 2 : Math.min(Math.max(box.scrollTop, b.offsetTop + b.offsetHeight - box.clientHeight), b.offsetTop);
+    };
+    const near = (v: string) => {
+      if (!v) return -1;
+      const exact = times.indexOf(v);
+      if (exact >= 0) return exact;
+      return times.findIndex(t => t.startsWith(v.length < 3 ? v.padStart(2, '0').slice(0, 2) : v.slice(0, 3)));
+    };
+    const start = near(input.value);
+    if (start >= 0) { items[start].classList.add('near'); show(start, true); }
+    else if (!from) show(TIMES.indexOf('09:00'));
+    return {
+      close,
+      open: () => box.isConnected,
+      /** Beim Tippen mitlaufen. */
+      follow(v: string) {
+        active = -1;
+        items.forEach(b => b.classList.remove('on', 'near'));
+        const k = near(v);
+        if (k >= 0) { items[k].classList.add('near'); show(k, true); }
+      },
+      move(dir: number) {
+        const from = active >= 0 ? active : Math.max(-1, items.findIndex(b => b.classList.contains('near')) - (dir > 0 ? 1 : -1));
+        active = Math.min(items.length - 1, Math.max(0, from + dir));
+        items.forEach((b, k) => b.classList.toggle('on', k === active));
+        items.forEach(b => b.classList.remove('near'));
+        show(active);
+      },
+      /** Mit Pfeiltasten gewählt: übernehmen. */
+      choose(): boolean {
+        if (active < 0) return false;
+        pick(times[active]);
+        return true;
+      },
+    };
+  }
+
   /**
    * Uhrzeit: solange leer ein „+ Uhrzeit“ (ein leeres Feld sähe in Safari
-   * schon ausgefüllt aus). Am Rechner ein Tippfeld („1230“ → 12:30, alles
-   * markiert beim Reinklicken), die Auswahlliste über das Uhr-Symbol; am Handy
-   * das Rädchen des Telefons.
+   * schon ausgefüllt aus). Am Rechner ein Tippfeld, der Doppelpunkt kommt
+   * von selbst („1230“ → 12:30), die Uhr daneben zeigt eine Auswahl; am Handy
+   * gleich das Rädchen des Telefons.
    */
-  function timeInput(key: string, value: string, write: (v: string) => void, opts: { label: string; add: string; next?: () => void }): HTMLElement {
-    if (!value && !opened.has(key)) {
-      const b = el('button', { type: 'button', class: 't pl-add-time' }, opts.add);
-      b.addEventListener('click', () => { opened.add(key); render(); focusLater(key, false); });
-      return b;
-    }
-    const close = () => { if (opened.delete(key)) scheduleRender(); };
+  function timeInput(key: string, value: string, write: (v: string) => void, opts: { label: string; add: string; next?: () => void; from?: string }): HTMLElement {
     if (touch()) {
       const i = el('input', { type: 'time', value, 'aria-label': opts.label, step: '300' }) as HTMLInputElement;
       i.dataset.f = key;
       i.addEventListener('change', () => change(() => write(i.value)));
-      i.addEventListener('blur', () => { if (!rendering && i.isConnected && !i.value) close(); });
-      return i;
+      if (value) return i;
+      // Ohne Uhrzeit liegt das Feld unsichtbar über „+ Uhrzeit“: ein Tippen öffnet das Rädchen.
+      i.classList.add('pl-time-ghost');
+      return el('label', { class: 't pl-add-time pl-add-native' }, opts.add, i);
     }
+    if (!value && !opened.has(key)) {
+      const b = el('button', { type: 'button', class: 't pl-add-time' }, opts.add);
+      b.addEventListener('click', () => { opened.add(key); listOnFocus = key; render(); focusLater(key, false); });
+      return b;
+    }
+    const close = () => { if (opened.delete(key)) scheduleRender(); };
     const i = el('input', { type: 'text', class: 'pl-tf', value, placeholder: 'hh:mm', inputmode: 'numeric', autocomplete: 'off', 'aria-label': opts.label }) as HTMLInputElement;
     i.dataset.f = key;
+    const wrap = el('span', { class: 'pl-tf-wrap' });
     let done = false;
+    let list: ReturnType<typeof timeList> | null = null;
+    const hide = () => { if (list?.open()) list.close(); list = null; };
     const commit = (v: string) => { done = true; change(() => write(v)); };
+    const picked = (v: string) => { i.value = v; hide(); commit(v); opts.next?.(); };
+    const showList = () => { if (list?.open()) return; list = timeList(wrap, i, opts.from || '', picked); };
     freshTyping(i, /^\d{2}:\d{2}$/);
-    i.addEventListener('focus', () => { done = false; });
-    i.addEventListener('input', () => {
-      // Vier Ziffern: fertig, weiter zum nächsten Feld.
-      const digits = i.value.replace(/\D/g, '');
-      if (digits.length === 4 && !i.value.includes(':')) {
-        const v = parseTime(digits);
-        if (v) { i.value = v; commit(v); opts.next?.(); }
+    i.addEventListener('focus', () => {
+      done = false;
+      if (listOnFocus === key) { listOnFocus = null; showList(); }
+    });
+    i.addEventListener('input', e => {
+      if ((e as InputEvent).inputType?.startsWith('insert') && i.selectionStart === i.value.length) i.value = maskTime(i.value);
+      list?.follow(i.value);
+      // Fertig getippt: übernehmen, weiter zum nächsten Feld.
+      if ((e as InputEvent).inputType?.startsWith('insert') && /^\d{2}:\d{2}$/.test(i.value)) {
+        const v = parseTime(i.value);
+        if (v) { hide(); commit(v); opts.next?.(); }
       }
     });
     const finish = () => {
@@ -906,14 +1132,32 @@ export function mountPlan(o: PlanOptions): PlanHandle {
       if (v !== value) commit(v);
       if (!v) close();
     };
-    i.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); finish(); opts.next?.(); } if (e.key === 'Escape') { i.value = value; i.blur(); } });
+    i.addEventListener('keydown', e => {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (!list?.open()) showList(); else list.move(e.key === 'ArrowDown' ? 1 : -1);
+        return;
+      }
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        if (list?.open() && list.choose()) return;
+        hide(); finish(); opts.next?.();
+      }
+      if (e.key === 'Escape') {
+        if (list?.open()) { e.preventDefault(); e.stopPropagation(); hide(); return; }
+        i.value = value; i.blur();
+      }
+    });
     // Beim Neuzeichnen verschwindet das Feld kurz: das ist kein Verlassen.
-    i.addEventListener('blur', () => { if (rendering || !i.isConnected) return; finish(); scheduleRender(); });
-    // Auswahl wie bisher, nur auf Wunsch.
-    const picker = el('input', { type: 'time', value, tabindex: '-1', 'aria-hidden': 'true', class: 'pl-picker' }) as HTMLInputElement;
-    picker.addEventListener('change', () => { if (picker.value) { i.value = picker.value; commit(picker.value); } });
-    const btn = iconButton(ICON.clock, 'Uhrzeit auswählen', () => { try { picker.showPicker(); } catch { picker.focus(); } }, 'quiet pl-tf-btn');
-    return el('span', { class: 'pl-tf-wrap' }, i, picker, btn);
+    i.addEventListener('blur', () => { if (rendering || !i.isConnected) return; hide(); finish(); scheduleRender(); });
+    const btn = iconButton(ICON.clock, 'Uhrzeit auswählen', () => {
+      if (list?.open()) { hide(); return; }
+      if (document.activeElement !== i) { listOnFocus = key; i.focus(); } else showList();
+    }, 'quiet pl-tf-btn');
+    // Die Uhr nimmt dem Feld nicht den Fokus (sonst wäre es leer und weg).
+    btn.addEventListener('mousedown', e => e.preventDefault());
+    wrap.append(i, btn);
+    return wrap;
   }
 
   /** Datum: am Rechner tippen („1212“ → 12.12., Jahr ergänzt), am Handy der Kalender des Telefons. */
@@ -927,6 +1171,9 @@ export function mountPlan(o: PlanOptions): PlanHandle {
     const i = el('input', { type: 'text', class: 'pl-tf pl-df', value: showDate(value), placeholder: 'tt.mm.jjjj', inputmode: 'numeric', autocomplete: 'off', 'aria-label': 'Datum' }) as HTMLInputElement;
     i.dataset.f = key;
     freshTyping(i, /^\d{2}\.\d{2}\.\d{4}$/);
+    i.addEventListener('input', e => {
+      if ((e as InputEvent).inputType?.startsWith('insert') && i.selectionStart === i.value.length) i.value = maskDate(i.value);
+    });
     const finish = () => {
       const v = parseDate(i.value, value);
       if (v === null) { i.value = showDate(value); o.toast('Datum bitte als 1212 oder 12.12.2026.'); return; }
@@ -942,16 +1189,21 @@ export function mountPlan(o: PlanOptions): PlanHandle {
   }
 
   /** Tag, Beginn, Ende einer Schicht; „+ Ende“ erst, wenn es einen Beginn gibt. */
-  function whenEditor(s: PlanShift): HTMLElement {
+  function whenEditor(s: PlanShift, only?: PlanTask): HTMLElement {
     const startKey = `${s.id}:start`, endKey = `${s.id}:end`;
-    const toEnd = () => { if (!s.end) opened.add(endKey); focusLater(endKey, false); };
+    // Nach Aufgabe: Teilt sich die Aufgabe die Schicht mit anderen, bekommen die vorher ihre eigene.
+    const write = (fields: Record<string, string>) => {
+      if (only) detachTasks(ydoc, s.id, only.id);
+      updateBlock(ydoc, s.id, fields);
+    };
+    const toEnd = () => { if (!s.end) { opened.add(endKey); listOnFocus = endKey; } focusLater(endKey, false); };
     const row = el('div', { class: 'pl-edit-row pl-when-edit' },
-      dateInput(`${s.id}:date`, s.date, v => updateBlock(ydoc, s.id, { date: v })),
-      timeInput(startKey, s.start, v => updateBlock(ydoc, s.id, v ? { start: v } : { start: '', end: '' }), { label: 'Beginn', add: '+ Uhrzeit', next: toEnd }),
+      dateInput(`${s.id}:date`, s.date, v => write({ date: v })),
+      timeInput(startKey, s.start, v => write(v ? { start: v } : { start: '', end: '' }), { label: 'Beginn', add: '+ Uhrzeit', next: toEnd }),
     );
     if (s.start || opened.has(startKey)) {
       if (s.end || opened.has(endKey)) row.append(el('span', { class: 'pl-dash' }, '–'));
-      row.append(timeInput(endKey, s.end, v => updateBlock(ydoc, s.id, { end: v }), { label: 'Ende', add: '+ Ende' }));
+      row.append(timeInput(endKey, s.end, v => write({ end: v }), { label: 'Ende', add: '+ Ende', from: s.start }));
     }
     if (isNight(s.start)) row.append(el('span', { class: 'pl-night' }, 'nachts'));
     return row;
@@ -1086,7 +1338,7 @@ export function mountPlan(o: PlanOptions): PlanHandle {
       const people = plannerPeople(shift, task, byTask);
       people.prepend(stepper(shift, task));
       rows.append(el('div', { class: 'pl-task editing pl-slot-edit' },
-        el('div', { class: 'pl-task-line' }, whenEditor(shift), del),
+        el('div', { class: 'pl-task-line' }, whenEditor(shift, task), del),
         people,
       ));
     }
@@ -1171,10 +1423,14 @@ export function mountPlan(o: PlanOptions): PlanHandle {
       }, 'danger']);
       popMenu(more, items);
     });
-    card.append(el('div', { class: 'pl-edit-row' },
-      field(`${p.id}:title`, p.title, v => updateBlock(ydoc, p.id, { title: v }), { class: 'pl-h3-input', placeholder: 'Frage', 'aria-label': 'Frage', maxlength: '120' }),
-      more,
-    ));
+    // Fragen sind oft lang: Feld wächst mit (Enter geht zur ersten Antwort).
+    const question = field(`${p.id}:title`, p.title, v => updateBlock(ydoc, p.id, { title: v }), { class: 'pl-h3-input', placeholder: 'Frage', 'aria-label': 'Frage', maxlength: '120', enterkeyhint: 'next' }, true);
+    question.addEventListener('keydown', e => {
+      if ((e as KeyboardEvent).key !== 'Enter' || (e as KeyboardEvent).isComposing) return;
+      e.preventDefault();
+      if (p.options[0]) focusLater(`${p.id}:${p.options[0].id}`, false);
+    });
+    card.append(el('div', { class: 'pl-edit-row' }, question, more));
     const note = noteField(p.id, p.note);
     if (note) card.append(note);
     const list = el('div', { class: 'pl-options' });
@@ -1498,7 +1754,7 @@ export function startPlanStart() {
     };
     section('Meine Pläne', own);
     section('Eingetragen', other);
-    if (!list.length) main.append(el('p', { class: 'pl-empty' }, 'Noch keine Dienstpläne.'));
+    if (!list.length) main.append(el('div', { class: 'pl-start-empty' }, svgIcon(ICON.calendar), el('p', {}, 'Noch keine Dienstpläne.')));
   };
   draw();
   recent.onChange(draw);
