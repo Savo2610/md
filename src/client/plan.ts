@@ -1229,7 +1229,7 @@ export function mountPlan(o: PlanOptions): PlanHandle {
   let hinted = false;
   function stepper(s: PlanShift, t: PlanTask): HTMLElement {
     const set = (n: number) => {
-      if (n > 5 && t.need <= 5 && !hinted) { hinted = true; o.toast('Viele Plätze? Für „Wer kommt mit?“ passt auch eine Umfrage.'); }
+      if (n > 5 && t.need <= 5 && !hinted) { hinted = true; o.toast('Viele Plätze? Vielleicht passt eine Umfrage besser.'); }
       change(() => updateTask(ydoc, s.id, t.id, { need: n }));
     };
     return el('div', { class: 'pl-stepper', title: 'Plätze' },
