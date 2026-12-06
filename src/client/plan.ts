@@ -1229,7 +1229,7 @@ export function mountPlan(o: PlanOptions): PlanHandle {
   let hinted = false;
   function stepper(s: PlanShift, t: PlanTask): HTMLElement {
     const set = (n: number) => {
-      if (n > 5 && t.need <= 5 && !hinted) { hinted = true; o.toast('Viele Plätze? Vielleicht passt eine Umfrage besser.'); }
+      if (n > 5 && t.need <= 5 && !hinted) { hinted = true; o.toast('Passt eine Umfrage vielleicht besser?'); }
       change(() => updateTask(ydoc, s.id, t.id, { need: n }));
     };
     return el('div', { class: 'pl-stepper', title: 'Plätze' },
@@ -1554,8 +1554,11 @@ export function mountPlan(o: PlanOptions): PlanHandle {
       item.dataset.head = dayLabel(s.date);
       if (s.date !== day) { day = s.date; item.append(el('h2', {}, item.dataset.head)); }
       const table = el('table', { class: 'pp-shift' });
-      const title = [[multiDay ? short(s.date) : '', timeRange(s), isNight(s.start) ? 'nachts' : ''].filter(Boolean).join(' '), s.title].filter(Boolean).join('  ·  ') || 'Schicht';
-      table.append(el('thead', {}, el('tr', {}, el('th', { colspan: '2' }, title))));
+      // Zeit kräftig, der Name der Schicht leiser daneben.
+      const when = [multiDay ? short(s.date) : '', timeRange(s), isNight(s.start) ? 'nachts' : ''].filter(Boolean).join(' ');
+      const th = el('th', { colspan: '2' }, el('span', { class: 'pp-th-when' }, when || s.title || 'Schicht'));
+      if (when && s.title) th.append(el('span', { class: 'pp-th-title' }, s.title));
+      table.append(el('thead', {}, el('tr', {}, th)));
       const tb = el('tbody');
       const single = s.tasks.length === 1 && !s.tasks[0].name;
       for (const t of s.tasks) tb.append(el('tr', {}, el('td', { class: 'pp-task' }, single ? '' : t.name || 'Aufgabe'), freeLines(s, t)));
@@ -1573,7 +1576,7 @@ export function mountPlan(o: PlanOptions): PlanHandle {
       for (const opt of p.options) {
         const yes = votes.filter(v => v.picks[opt.id] === 1).map(v => v.name);
         const maybe = votes.filter(v => v.picks[opt.id] === 2).map(v => `${v.name} (?)`);
-        ul.append(el('li', {}, el('b', {}, `${opt.label || 'Antwort'}: ${yes.length}`), [...yes, ...maybe].length ? ` – ${[...yes, ...maybe].join(', ')}` : ''));
+        ul.append(el('li', {}, el('span', { class: 'pp-opt' }, `${opt.label || 'Antwort'}: ${yes.length}`), [...yes, ...maybe].length ? ` – ${[...yes, ...maybe].join(', ')}` : ''));
       }
       item.append(el('h3', {}, p.title || 'Umfrage'), ul);
       items.push(item);
