@@ -1553,10 +1553,10 @@ body.is-plan #bar { background: var(--bg); backdrop-filter: none; -webkit-backdr
 .pl-ai-foot { display: flex; justify-content: flex-end; }
 
 /* Druckfassung (nur auf Papier): schwarz auf weiß, freie Plätze als Linie */
-.pl-print { display: none; color: #000; background: #fff; font-family: var(--font); line-height: 1.3; }
+.pl-print { display: none; color: #1a1a1a; background: #fff; font-family: -apple-system, BlinkMacSystemFont, 'Helvetica Neue', 'Segoe UI', Roboto, Arial, sans-serif; line-height: 1.35; }
 .pl-print .pp-head { display: flow-root; padding-bottom: .3em; }
-.pl-print h1 { font-size: 2em; line-height: 1.15; margin: 0 0 .25em; }
-.pl-print .pp-info { font-size: 1em; margin: 0 0 .9em; color: #333; }
+.pl-print h1 { font-size: 1.8em; font-weight: 600; letter-spacing: -.015em; line-height: 1.15; margin: 0 0 .2em; }
+.pl-print .pp-info { font-size: 1em; margin: 0 0 1em; color: #666; }
 .pl-print .pp-info a { color: inherit; text-decoration: none; }
 .pl-print { container: plprint / inline-size; }
 .pl-print .pp-grid { display: grid; gap: 0 7mm; align-items: start; }
@@ -1567,14 +1567,15 @@ body.is-plan #bar { background: var(--bg); backdrop-filter: none; -webkit-backdr
    beim Drucken das Fenster, nicht das Papier. Hochkant ist die Seite dort
    höchstens etwa 180 mm breit, quer mindestens etwa 240 mm. */
 @container plprint (min-width: 200mm) { .pl-print .pp-p { display: none; } .pl-print .pp-l { display: block; } }
-.pl-print h2 { font-size: 1.15em; margin: .5em 0 .3em; padding-bottom: .15em; border-bottom: 1.5px solid #000; break-after: avoid; }
-.pl-print h3 { font-size: 1em; margin: .3em 0 .15em; }
+.pl-print h2 { font-size: .78em; font-weight: 600; letter-spacing: .07em; text-transform: uppercase; color: #777; margin: .9em 0 .45em; padding-bottom: .3em; border-bottom: .5pt solid #ccc; break-after: avoid; }
+.pl-print h3 { font-size: 1em; font-weight: 600; margin: .3em 0 .2em; }
 .pl-print .pp-keep { display: flow-root; padding-bottom: .55em; break-inside: avoid; page-break-inside: avoid; }
 .pl-print .pp-shift { width: 100%; border-collapse: collapse; table-layout: fixed; }
-.pl-print .pp-shift th { text-align: left; font-weight: 700; padding: .25em .4em; background: #eee; border: 1px solid #bbb; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-.pl-print .pp-shift td { border: 1px solid #bbb; padding: .3em .4em; vertical-align: top; }
-.pl-print .pp-task { width: 26%; color: #333; }
-.pl-print .pp-free { display: inline-block; width: 6.5em; max-width: 100%; height: 1em; border-bottom: 1px solid #000; margin-right: .6em; vertical-align: bottom; }
+.pl-print .pp-shift th { text-align: left; font-weight: 600; padding: .3em .45em; background: #f5f5f5; border: .5pt solid #d6d6d6; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+.pl-print .pp-th-title { font-weight: 400; color: #777; margin-left: .6em; }
+.pl-print .pp-shift td { border: .5pt solid #d6d6d6; padding: .3em .45em; vertical-align: top; }
+.pl-print .pp-task { width: 26%; color: #666; }
+.pl-print .pp-free { display: inline-block; width: 6.5em; max-width: 100%; height: 1em; border-bottom: .5pt solid #888; margin-right: .6em; vertical-align: bottom; }
 .pl-print .pp-name + .pp-free { margin-left: .8em; max-width: calc(100% - .8em); }
 .pl-print .pp-col > .pp-keep:first-child > h2:first-child, .pl-print .pp-headprobe h2 { margin-top: 0; }
 .pl-print .pp-headprobe { display: flow-root; }
@@ -1635,7 +1636,8 @@ body.is-plan #bar { background: var(--bg); backdrop-filter: none; -webkit-backdr
 .pl-print .pp-row { padding-bottom: 0; }
 .pl-print .pp-row.last { padding-bottom: .55em; }
 .pl-print .pp-row.cont .pp-shift td { border-top: 0; }
-.pl-print .pp-when { width: 46%; color: #000; font-variant-numeric: tabular-nums; }
+.pl-print .pp-when { width: 46%; color: #1a1a1a; font-variant-numeric: tabular-nums; }
+.pl-print .pp-opt { font-weight: 500; }
 .pl-print .pp-nw { white-space: nowrap; }
 
 /* Dienstplan: ⋯ an den Karten, Kommentare */
