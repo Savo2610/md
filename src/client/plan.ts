@@ -661,6 +661,8 @@ export function mountPlan(o: PlanOptions): PlanHandle {
     const active = document.activeElement as HTMLInputElement | null;
     const focusKey = active && root.contains(active) ? active.dataset.f : undefined;
     const sel = focusKey && 'selectionStart' in active! ? [active!.selectionStart, active!.selectionEnd] : null;
+    // Getipptes, das noch nicht im Plan steht (Uhrzeit, Datum, neue Person): nicht verlieren.
+    const keep = focusKey && active!.dataset.keep !== undefined ? active!.value : null;
     const scrollY = window.scrollY;
 
     const meta = planMeta(ydoc);
@@ -679,6 +681,7 @@ export function mountPlan(o: PlanOptions): PlanHandle {
     if (focusKey) {
       const again = root.querySelector<HTMLInputElement>(`[data-f="${CSS.escape(focusKey)}"]`);
       if (again) {
+        if (keep !== null && again.dataset.keep !== undefined) again.value = keep;
         again.focus({ preventScroll: true });
         if (sel && again.setSelectionRange && again.type !== 'date' && again.type !== 'time' && again.type !== 'number') {
           try { again.setSelectionRange(sel[0], sel[1]); } catch { /* egal */ }
@@ -1119,6 +1122,7 @@ export function mountPlan(o: PlanOptions): PlanHandle {
     const close = () => { if (opened.delete(key)) scheduleRender(); };
     const i = el('input', { type: 'text', class: 'pl-tf', value, placeholder: 'hh:mm', inputmode: 'numeric', autocomplete: 'off', 'aria-label': opts.label }) as HTMLInputElement;
     i.dataset.f = key;
+    i.dataset.keep = '';
     const wrap = el('span', { class: 'pl-tf-wrap' });
     let done = false;
     let list: ReturnType<typeof timeList> | null = null;
@@ -1186,6 +1190,7 @@ export function mountPlan(o: PlanOptions): PlanHandle {
     }
     const i = el('input', { type: 'text', class: 'pl-tf pl-df', value: showDate(value), placeholder: 'tt.mm.jjjj', inputmode: 'numeric', autocomplete: 'off', 'aria-label': 'Datum' }) as HTMLInputElement;
     i.dataset.f = key;
+    i.dataset.keep = '';
     freshTyping(i, /^\d{2}\.\d{2}\.\d{4}$/);
     i.addEventListener('input', e => {
       if ((e as InputEvent).inputType?.startsWith('insert') && i.selectionStart === i.value.length) i.value = maskDate(i.value);
@@ -1245,16 +1250,24 @@ export function mountPlan(o: PlanOptions): PlanHandle {
     const people = el('div', { class: 'pl-people' });
     for (const x of list) people.append(el('span', { class: 'pl-slot' }, x.name, iconButton(ICON.x, `${x.name} austragen`, () => unsign(x, true), 'quiet')));
     if (list.length < t.need) {
-      const add = el('input', { type: 'text', class: 'pl-add-person', placeholder: '+ Person', 'aria-label': 'Person eintragen', maxlength: '60' }) as HTMLInputElement;
+      const add = el('input', { type: 'text', class: 'pl-add-person', placeholder: '+ Person', 'aria-label': 'Person eintragen', maxlength: '60', enterkeyhint: 'done', autocomplete: 'off' }) as HTMLInputElement;
       add.dataset.f = `${s.id}:${t.id}:add`;
-      add.addEventListener('keydown', async e => {
-        if (e.key !== 'Enter') return;
-        e.preventDefault();
+      // Steht noch nicht im Plan: beim Neuzeichnen mitnehmen.
+      add.dataset.keep = '';
+      // Gespeichert mit Enter oder beim Verlassen des Felds (am Handy tippt man oft einfach weiter).
+      const save = async () => {
         const name = cleanName(add.value);
         if (!name) return;
         add.value = '';
-        await act({ type: 'signup', block: s.id, task: t.id, name }, `t:${s.id}|${t.id}`, true);
+        const res = await act({ type: 'signup', block: s.id, task: t.id, name }, `t:${s.id}|${t.id}`, true);
+        if (!res && add.isConnected && !add.value) add.value = name;
+      };
+      add.addEventListener('keydown', e => {
+        if (e.key !== 'Enter' || e.isComposing) return;
+        e.preventDefault();
+        save();
       });
+      add.addEventListener('blur', () => { if (!rendering && add.isConnected) save(); });
       people.append(add);
     }
     return people;
