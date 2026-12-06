@@ -406,6 +406,17 @@ export function mountPlan(o: PlanOptions): PlanHandle {
   const localPicks = new Map<string, { picks: Record<string, Pick>; n: number }>();
   /** Planen: aufgeklappte Notizen bzw. Uhrzeitfelder, die noch leer sind. */
   const opened = new Set<string>();
+  /** Per Enter angefügte Aufgaben bzw. Antworten: bleiben sie leer, verschwinden sie wieder. */
+  const fresh = new Set<string>();
+
+  /** Neues Feld nach Enter: leer verlassen (oder noch mal Enter) nimmt es wieder weg. */
+  function optional(input: HTMLInputElement | HTMLTextAreaElement, key: string, remove: () => void): boolean {
+    if (!fresh.has(key)) return false;
+    const drop = () => { if (fresh.delete(key) && !input.value.trim()) change(remove); };
+    input.addEventListener('blur', () => { if (!rendering && input.isConnected) drop(); });
+    input.addEventListener('input', () => { if (input.value.trim()) fresh.delete(key); });
+    return true;
+  }
 
   const planning = () => canEdit && view === 'plan';
   const setAwareness = () => awareness.setLocalStateField('user', canEdit ? { name: myName || 'Planer', color: myColor } : null);
@@ -1301,11 +1312,13 @@ export function mountPlan(o: PlanOptions): PlanHandle {
         ? iconButton(ICON.more, 'Mehr', () => popMenu(remove, items), 'quiet')
         : el('span', { class: 'pl-icon-space' });
       const name = field(`${s.id}:${t.id}:name`, t.name, v => updateTask(ydoc, s.id, t.id, { name: v }), { placeholder: s.tasks.length === 1 ? 'Aufgabe (optional)' : 'Aufgabe', 'aria-label': 'Aufgabe', maxlength: '60', enterkeyhint: 'next' });
-      // Enter: gleich die nächste Aufgabe.
+      // Enter: gleich die nächste Aufgabe (bleibt sie leer, verschwindet sie wieder).
+      const isFresh = optional(name, `${s.id}:${t.id}`, () => { if (!(byTask.get(`${s.id}|${t.id}`) || []).length) removeTask(ydoc, s.id, t.id); });
       name.addEventListener('keydown', e => {
         if ((e as KeyboardEvent).key !== 'Enter' || (e as KeyboardEvent).isComposing) return;
         e.preventDefault();
-        change(() => { const id = addTask(ydoc, s.id, '', 1); if (id) focusLater(`${s.id}:${id}:name`, false); });
+        if (isFresh && !name.value.trim()) { name.blur(); return; }
+        change(() => { const id = addTask(ydoc, s.id, '', 1); if (id) { fresh.add(`${s.id}:${id}`); focusLater(`${s.id}:${id}:name`, false); } });
       });
       rows.append(el('div', { class: 'pl-task editing' },
         el('div', { class: 'pl-task-line' }, name, stepper(s, t), remove),
@@ -1442,10 +1455,12 @@ export function mountPlan(o: PlanOptions): PlanHandle {
     for (const opt of p.options) {
       const n = votes.filter(v => v.picks[opt.id]).length;
       const label = field(`${p.id}:${opt.id}`, opt.label, v => updateOption(ydoc, p.id, opt.id, v), { placeholder: 'Antwort', 'aria-label': 'Antwort', maxlength: '120', enterkeyhint: 'next' });
+      const isFresh = optional(label, `${p.id}:${opt.id}`, () => removeOption(ydoc, p.id, opt.id));
       label.addEventListener('keydown', e => {
         if ((e as KeyboardEvent).key !== 'Enter' || (e as KeyboardEvent).isComposing) return;
         e.preventDefault();
-        change(() => { const id = addOption(ydoc, p.id, ''); if (id) focusLater(`${p.id}:${id}`, false); });
+        if (isFresh && !label.value.trim()) { label.blur(); return; }
+        change(() => { const id = addOption(ydoc, p.id, ''); if (id) { fresh.add(`${p.id}:${id}`); focusLater(`${p.id}:${id}`, false); } });
       });
       const k = p.options.indexOf(opt);
       const optMore: HTMLButtonElement = iconButton(ICON.more, 'Mehr', () => popMenu(optMore, [
@@ -1517,7 +1532,8 @@ export function mountPlan(o: PlanOptions): PlanHandle {
       for (const g of taskGroups(ydoc)) {
         g.slots.forEach(({ shift, task }, i) => {
           const item = el('div', { class: `pp-keep pp-row${i ? ' cont' : ''}${i === g.slots.length - 1 ? ' last' : ''}` });
-          if (!i) item.append(el('h2', {}, g.name || 'Ohne Aufgabe'));
+          item.dataset.head = g.name || 'Ohne Aufgabe';
+          if (!i) item.append(el('h2', {}, item.dataset.head));
           // Tag und Uhrzeit nicht mitten durchbrechen.
           const bits = [shortDay(shift.date), timeRange(shift), isNight(shift.start) ? 'nachts' : '', shift.title ? `· ${shift.title}` : ''].filter(Boolean);
           const when = el('td', { class: 'pp-task pp-when' });
@@ -1535,7 +1551,8 @@ export function mountPlan(o: PlanOptions): PlanHandle {
     let day: string | null = null;
     for (const s of shifts) {
       const item = el('div', { class: 'pp-keep' });
-      if (s.date !== day) { day = s.date; item.append(el('h2', {}, dayLabel(s.date))); }
+      item.dataset.head = dayLabel(s.date);
+      if (s.date !== day) { day = s.date; item.append(el('h2', {}, item.dataset.head)); }
       const table = el('table', { class: 'pp-shift' });
       const title = [[multiDay ? short(s.date) : '', timeRange(s), isNight(s.start) ? 'nachts' : ''].filter(Boolean).join(' '), s.title].filter(Boolean).join('  ·  ') || 'Schicht';
       table.append(el('thead', {}, el('tr', {}, el('th', { colspan: '2' }, title))));
@@ -1550,7 +1567,8 @@ export function mountPlan(o: PlanOptions): PlanHandle {
     polls.forEach((p, n) => {
       const votes = votesOf(ydoc, p.id);
       const item = el('div', { class: 'pp-keep' });
-      if (!n) item.append(el('h2', {}, polls.length === 1 ? 'Umfrage' : 'Umfragen'));
+      item.dataset.head = polls.length === 1 ? 'Umfrage' : 'Umfragen';
+      if (!n) item.append(el('h2', {}, item.dataset.head));
       const ul = el('ul');
       for (const opt of p.options) {
         const yes = votes.filter(v => v.picks[opt.id] === 1).map(v => v.name);
@@ -1596,22 +1614,31 @@ export function mountPlan(o: PlanOptions): PlanHandle {
       const col = el('div', { class: 'pp-col' });
       col.style.width = `${((wmm - gap * (n - 1)) / n) * mm}px`;
       col.append(...items);
-      const inner = el('div', { class: 'pp-inner' }, head, col);
+      // Höhe einer Überschrift oben in einer Spalte (dort wiederholt, wo ein Tag weitergeht).
+      const probe = el('div', { class: 'pp-headprobe' }, el('h2', {}, 'Xg'));
+      const inner = el('div', { class: 'pp-inner' }, head, col, probe);
       inner.style.fontSize = `${size}pt`;
       host.replaceChildren(inner);
       const heights = items.map(x => x.getBoundingClientRect().height);
+      const hh = probe.getBoundingClientRect().height;
       const groups = split(heights, n);
-      const tallest = Math.max(0, ...groups.map(g => g.reduce((a, i) => a + heights[i], 0)));
-      return { fits: head.getBoundingClientRect().height + tallest <= hmm * mm, groups, head, items };
+      const tallest = Math.max(0, ...groups.map(g => g.reduce((a, i) => a + heights[i], 0) + (g.length && !items[g[0]].querySelector('h2') ? hh : 0)));
+      // Überschriften, die umbrechen, machen die Spalten unruhig.
+      const line = (probe.firstChild as HTMLElement).getBoundingClientRect().height;
+      const wraps = items.some(x => (x.querySelector('h2')?.getBoundingClientRect().height || 0) > line * 1.4);
+      return { fits: head.getBoundingClientRect().height + tallest <= hmm * mm, wraps, groups, head, items };
     };
-    let pick: { n: number; size: number } | null = null;
+    let pick: { n: number; size: number; wraps: boolean } | null = null;
     for (const n of options) {
       // Größte passende Schrift in halben Punkten, per Halbierung gesucht.
       let lo = 11, hi = 32; // 5,5 pt … 16 pt
       if (!measure(n, lo / 2).fits) continue;
       while (lo < hi) { const mid = Math.ceil((lo + hi) / 2); if (measure(n, mid / 2).fits) lo = mid; else hi = mid - 1; }
       const size = lo / 2;
-      if (!pick || size > pick.size + 0.75) pick = { n, size };
+      const wraps = n > 1 && measure(n, size).wraps;
+      // Umbrechende Überschriften zählen wie 1,5 pt weniger Schrift.
+      const score = (x: { size: number; wraps: boolean }) => x.size - (x.wraps ? 1.5 : 0);
+      if (!pick || score({ size, wraps }) > score(pick) + 0.75) pick = { n, size, wraps };
     }
     if (!pick) {
       // Zu viel für eine Seite: einspaltig in lesbarer Größe über mehrere
@@ -1626,7 +1653,12 @@ export function mountPlan(o: PlanOptions): PlanHandle {
     const { groups, head, items } = measure(n, size);
     const grid = el('div', { class: 'pp-grid' });
     grid.style.gridTemplateColumns = `repeat(${n}, minmax(0, 1fr))`;
-    for (let c = 0; c < n; c++) grid.append(el('div', { class: 'pp-col' }, ...(groups[c] || []).map(i => items[i])));
+    for (let c = 0; c < n; c++) {
+      // Jede Spalte beginnt mit einer Überschrift, so stehen alle Tabellen oben auf einer Höhe.
+      const first = items[groups[c]?.[0]];
+      if (first && !first.querySelector('h2')) { first.prepend(el('h2', {}, first.dataset.head || '')); first.classList.remove('cont'); }
+      grid.append(el('div', { class: 'pp-col' }, ...(groups[c] || []).map(i => items[i])));
+    }
     const inner = el('div', { class: `pp-inner ${cls}` }, head, grid);
     inner.style.fontSize = `${size}pt`;
     host.replaceChildren();
@@ -1754,7 +1786,16 @@ export function startPlanStart() {
       if (!items.length) return;
       main.append(el('h2', { class: 'pl-day' }, title));
       const ul = el('div', { class: 'pl-list' });
-      for (const r of items) ul.append(el('a', { href: `/plan/${encodeURIComponent(r.id)}`, class: 'pl-list-row' }, el('span', {}, r.title || r.id), el('span', { class: 'pl-list-meta' }, ago(r.at))));
+      for (const r of items) {
+        const link = el('a', { href: `/plan/${encodeURIComponent(r.id)}`, class: 'pl-list-row' }, el('span', {}, r.title || r.id), el('span', { class: 'pl-list-meta' }, ago(r.at)));
+        if (r.own) { ul.append(link); continue; }
+        // Pläne von anderen: aus der eigenen Liste nehmen (der Plan selbst bleibt).
+        const remove = iconButton(ICON.x, 'Aus der Liste entfernen', async () => {
+          if (!(await ask('Aus der Liste entfernen?', `„${r.title || r.id}“ verschwindet aus deiner Liste. Der Plan und deine Eintragungen bleiben, über den Link kommst du wieder hin.`, 'Entfernen'))) return;
+          recent.remove(r.id);
+        }, 'quiet pl-list-remove');
+        ul.append(el('div', { class: 'pl-list-item' }, link, remove));
+      }
       main.append(ul);
     };
     section('Meine Pläne', own);
