@@ -655,7 +655,7 @@ export function mountPlan(o: PlanOptions): PlanHandle {
     const meta = planMeta(ydoc);
     o.onTitle(meta.title);
     root.classList.toggle('planning', planning());
-    root.classList.remove('has-tabbar');
+    root.classList.remove('has-tabbar', 'tabbar-filter');
     // Beim Ersetzen meldet der Browser „Feld verlassen“: das zählt nicht.
     rendering = true;
     // Offene Uhrzeit-Auswahl am Feld mit dem Fokus: danach wieder auf.
@@ -821,8 +821,9 @@ export function mountPlan(o: PlanOptions): PlanHandle {
   }
 
   /**
-   * Handy: Leiste unten, mit dem Daumen erreichbar. Alle · Frei · Meine, für
-   * Planer dazu „Planen“ (oben sind Ansicht und Filter dann ausgeblendet).
+   * Handy: Leiste unten, mit dem Daumen erreichbar. Planer wechseln dort
+   * zwischen Eintragen und Planen (der Filter bleibt oben); alle anderen
+   * haben dort den Filter Alle · Frei · Meine.
    */
   function tabBar(shifts: PlanShift[], byTask: Map<string, Signup[]>): HTMLElement | null {
     if (!shifts.length && !canEdit) return null;
@@ -843,14 +844,18 @@ export function mountPlan(o: PlanOptions): PlanHandle {
       b.addEventListener('click', () => { if (on) { scrollTo({ top: 0, behavior: 'smooth' }); return; } run(); render(); scrollTo({ top: 0 }); });
       nav.append(b);
     };
-    const sign = !planning();
-    if (shifts.length) {
-      const pick = (f: typeof filter) => () => { filter = f; if (view !== 'sign') { view = 'sign'; store.set(viewKey, view); } };
-      tab('all', 'Alle', ICON.list, 0, sign && filter === 'all', pick('all'));
-      tab('free', 'Frei', ICON.free, free, sign && filter === 'free', pick('free'));
-      tab('mine', 'Meine', ICON.person, mine, sign && filter === 'mine', pick('mine'));
-    } else tab('all', 'Ansehen', ICON.list, 0, sign, () => { view = 'sign'; store.set(viewKey, view); });
-    if (canEdit) tab('plan', 'Planen', ICON.pencil, 0, !sign, () => { view = 'plan'; store.set(viewKey, view); });
+    if (canEdit) {
+      const sign = !planning();
+      const set = (v: typeof view) => () => { view = v; store.set(viewKey, v); };
+      tab('sign', 'Eintragen', ICON.list, 0, sign, set('sign'));
+      tab('plan', 'Planen', ICON.pencil, 0, !sign, set('plan'));
+    } else {
+      const pick = (f: typeof filter) => () => { filter = f; };
+      tab('all', 'Alle', ICON.list, 0, filter === 'all', pick('all'));
+      tab('free', 'Frei', ICON.free, free, filter === 'free', pick('free'));
+      tab('mine', 'Meine', ICON.person, mine, filter === 'mine', pick('mine'));
+      root.classList.add('tabbar-filter');
+    }
     root.classList.add('has-tabbar');
     return nav;
   }
