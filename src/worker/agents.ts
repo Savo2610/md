@@ -2,8 +2,7 @@
 // Agent statt eines Browsers fragt (sonst legt „/“ ein neues Dokument an).
 // Auf Englisch, weil fremde Agenten sie lesen.
 
-import { MAX_AGENT_CHARS } from './api';
-import { AGENT_PER_IP } from './registry';
+import { AGENT_PER_IP, MAX_AGENT_CHARS } from './registry';
 
 /**
  * Empfänger für „an Julian schicken“: `"to": "julian"` beim Anlegen. Das
@@ -37,7 +36,18 @@ export function agentNote(origin: string): string {
 export function agentGuide(origin: string): Response {
   const body = `# md.veerka.mp
 
-> Markdown documents with a shareable link. AI agents can publish a document with one HTTP request. No account, no API key.
+> Markdown documents, shift plans, packing lists and forms with a shareable link. AI agents can publish with one HTTP request or over MCP. No account, no API key.
+
+## MCP
+
+One server for everything: \`${origin}/mcp\` (Streamable HTTP, no auth).
+
+- Documents: \`create_doc\`, \`get_doc\` (reads any md link, of any kind), \`edit_doc\` (whole text or find/replace)
+- Shift plans: \`create_plan\`, \`get_plan\`, \`edit_plan\`
+- Packing lists: \`create_pack\`, \`get_pack\`, \`edit_pack\`
+- Forms: \`create_form\`, \`get_form\`, \`edit_form\`, \`get_form_responses\`
+
+Every \`create_*\` returns \`url\` (to share) and \`editUrl\` (give this one to your user). Editing needs the edit key: pass the edit link as the id, or the key as \`edit_key\`. Everything below works without MCP, too.
 
 ## Publish
 
@@ -119,9 +129,7 @@ Encode it like \`encodeURIComponent\` (spaces \`%20\`, newlines \`%0A\`, \`#\` \
 
 Sign-up sheets for shifts and polls. Everyone with the link signs up without an account; the edit link lets your user change everything later in the browser.
 
-MCP server (Streamable HTTP, no auth): \`${origin}/mcp\` with the tools \`create_plan\`, \`get_plan\`, \`edit_plan\`.
-
-Without MCP:
+MCP: \`create_plan\`, \`get_plan\`, \`edit_plan\` (server above). Without MCP:
 
 \`\`\`bash
 curl -s ${origin}/api/plans -H "Content-Type: application/json" -d '{
@@ -145,7 +153,7 @@ The response has \`url\` (for sign-ups), \`editUrl\` (reply with this one) and \
 
 Lists for a trip or event: items sorted into categories, people tick off what they packed. \`personal\` items everyone packs for themselves, \`shared\` items the group needs \`qty\` of in total (then everyone sees who brings what). Mode and category are guessed when left out.
 
-MCP: the same server \`${origin}/mcp\` has \`create_pack\`, \`get_pack\`, \`edit_pack\`.
+MCP: \`create_pack\`, \`get_pack\`, \`edit_pack\` (server above).
 
 \`\`\`bash
 curl -s ${origin}/api/packs -H "Content-Type: application/json" -d '{
@@ -160,7 +168,7 @@ The response has \`url\`, \`editUrl\` (reply with this one) and \`editKey\`. Rea
 
 Surveys, sign-up and feedback forms. Everyone with the link answers without an account; only the edit link shows the answers.
 
-MCP: the same server \`${origin}/mcp\` has \`create_form\`, \`get_form\`, \`edit_form\`, \`get_form_responses\`.
+MCP: \`create_form\`, \`get_form\`, \`edit_form\`, \`get_form_responses\` (server above).
 
 \`\`\`bash
 curl -s ${origin}/api/forms -H "Content-Type: application/json" -d '{

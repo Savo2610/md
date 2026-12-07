@@ -7,7 +7,7 @@
 //            kind ('board' für Whiteboards, 'pack' für Packlisten, 'plan' für
 //            Dienstpläne, 'form' für Formulare, sonst leer: Markdown),
 //            agent ('1': von einem Agenten ohne API-Schlüssel angelegt),
-//            shareCode, shareUntil (6-stelliger Code zum Freischalten, gültig bis)
+//            (früher shareCode, shareUntil; die Codes vergibt jetzt die Registry)
 //
 // Whiteboards (src/shared/board.ts) und Packlisten (src/shared/pack.ts)
 // liegen im selben Objekt, nur mit anderen Yjs-Typen. Der Schnappschuss
@@ -41,7 +41,7 @@ import { boardMarkdown, MAX_ITEMS } from '../shared/board';
 import { applyPackOps, packJson, packMarkdown, MAX_PACK_ITEMS, type PackOp } from '../shared/pack';
 import { applyAction, applyOps, MAX_BLOCKS, planJson, planMarkdown, type PlanActionInput, type PlanOp } from '../shared/plan';
 import { applyFormOps, checkAnswers, formJson, formMarkdown, formMeta, formQuestions, MAX_QUESTIONS, MAX_RESPONSES, type FormOp, type FormResponse } from '../shared/form';
-import { isRandomId, randomDigits, randomKey, randomToken, timingSafeEqual } from './crypto';
+import { isRandomId, randomKey, randomToken, timingSafeEqual } from './crypto';
 import { registry, type Env } from './env';
 
 export const MSG_SYNC = 0;
@@ -61,7 +61,7 @@ const COMPACT_AFTER = 200;
 export const MAX_CHARS = 1_000_000;
 const MAX_MESSAGE = 4 * 1024 * 1024;
 export const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
-/** So lange gilt ein Code zum Freischalten nach dem letzten Abruf. */
+/** So lange gilt ein Code zum Freischalten nach dem letzten Abruf (vergeben von der Registry). */
 export const SHARE_FOR = 15 * 60_000;
 
 interface Attachment {
@@ -311,27 +311,6 @@ export class Doc extends DurableObject<Env> {
     return this.live() ? this.get('editKey') : null;
   }
 
-  /**
-   * Code zum Freischalten für andere (nur mit Bearbeitungsrecht abrufen).
-   * Ein Code pro Dokument, mehrfach nutzbar; jeder Abruf verlängert ihn, so
-   * bekommen alle, die gerade teilen, denselben.
-   */
-  shareCode(): { code: string; expires: number } | null {
-    if (!this.live()) return null;
-    let code = this.get('shareCode');
-    if (!code || this.num('shareUntil') < Date.now()) code = randomDigits(6);
-    const expires = Date.now() + SHARE_FOR;
-    this.set('shareCode', code);
-    this.set('shareUntil', expires);
-    return { code, expires };
-  }
-
-  checkShareCode(code: unknown): boolean {
-    if (typeof code !== 'string' || !/^\d{6}$/.test(code) || !this.live()) return false;
-    const own = this.get('shareCode');
-    return !!own && this.num('shareUntil') > Date.now() && timingSafeEqual(code, own);
-  }
-
   async setPinned(pinned: boolean) {
     if (!this.live()) return;
     this.set('pinned', pinned ? 1 : 0);
@@ -348,6 +327,48 @@ export class Doc extends DurableObject<Env> {
     }, 'api');
     await this.flush(true);
     return true;
+  }
+
+  /**
+   * Gezielte Änderungen für Agenten (MCP edit_doc): Suchen/Ersetzen (die
+   * Stelle muss genau einmal vorkommen) und Anhängen. Ganz oder gar nicht.
+   * Anders als replace() bleibt der Rest unangetastet, so gehen gleichzeitige
+   * Änderungen anderer an anderen Stellen nicht verloren.
+   */
+  async editText(editsJson: string): Promise<{ ok: boolean; error?: string; status?: number; markdown?: string }> {
+    if (!this.live()) return { ok: false, status: 404, error: 'Document not found.' };
+    if (this.kind() !== 'md') return { ok: false, status: 409, error: 'Only Markdown documents can be edited as text.' };
+    let edits: unknown;
+    try { edits = JSON.parse(editsJson); } catch { edits = null; }
+    if (!Array.isArray(edits) || !edits.length) return { ok: false, status: 400, error: 'No edits.' };
+    const t = this.text();
+    // Erst am Text durchspielen, dann dieselben Schritte aufs Yjs-Dokument.
+    let s = t.toString();
+    const steps: { at: number; del: number; ins: string }[] = [];
+    for (const [i, e] of edits.entries()) {
+      const edit = (e && typeof e === 'object' ? e : {}) as { find?: unknown; replace?: unknown; append?: unknown };
+      if (typeof edit.append === 'string') {
+        const sep = !s || s.endsWith('\n\n') || edit.append.startsWith('\n') ? '' : s.endsWith('\n') ? '\n' : '\n\n';
+        steps.push({ at: s.length, del: 0, ins: sep + edit.append });
+        s += sep + edit.append;
+        continue;
+      }
+      if (typeof edit.find !== 'string' || !edit.find || typeof edit.replace !== 'string') return { ok: false, status: 400, error: `Edit ${i + 1}: needs "find" and "replace" (or "append").` };
+      const at = s.indexOf(edit.find);
+      if (at < 0) return { ok: false, status: 409, error: `Edit ${i + 1}: "find" text not found. Read the document again (get_doc).` };
+      if (s.indexOf(edit.find, at + 1) >= 0) return { ok: false, status: 409, error: `Edit ${i + 1}: "find" text occurs more than once. Include more surrounding text.` };
+      steps.push({ at, del: edit.find.length, ins: edit.replace });
+      s = s.slice(0, at) + edit.replace + s.slice(at + edit.find.length);
+    }
+    if (s.length > MAX_CHARS) return { ok: false, status: 413, error: 'Text too long.' };
+    this.load().transact(() => {
+      for (const st of steps) {
+        if (st.del) t.delete(st.at, st.del);
+        if (st.ins) t.insert(st.at, st.ins);
+      }
+    }, 'api');
+    await this.flush(true);
+    return { ok: true, markdown: s };
   }
 
   /** Bucht Speicher für ein Bild und gibt den R2-Präfix zurück; null, wenn voll. */

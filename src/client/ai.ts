@@ -11,7 +11,8 @@ export interface AiEdit { id: string; key: string; empty?: boolean }
 export function aiPrompt(kind: AiKind, edit?: AiEdit) {
   const origin = location.origin;
   const live = location.hostname === 'md.veerka.mp';
-  const mcp = live ? 'https://plan.veerka.mp/mcp' : `${origin}/mcp`;
+  // Ein MCP-Server für alles (früher je Art plan.veerka.mp/mcp bzw. forms.veerka.mp/mcp).
+  const mcp = `${origin}/mcp`;
   const guide = `${origin}/llms.txt`;
   const id = edit ? encodeURIComponent(edit.id) : '';
   const link = !edit ? '' : kind === 'plan'
@@ -22,12 +23,11 @@ export function aiPrompt(kind: AiKind, edit?: AiEdit) {
   const tail = edit?.empty ? 'Lege an' : 'Ändere';
   let text: string;
   if (kind === 'form') {
-    const formMcp = live ? 'https://forms.veerka.mp/mcp' : mcp;
     text = edit
       ? `${edit.empty ? 'Baue' : 'Ändere'} für mich dieses Formular auf md.veerka.mp:
 ${link}
 
-- Mit MCP: Server ${formMcp} (Streamable HTTP, ohne Anmeldung). Lies es mit get_form, ändere es mit edit_form (der Link oben enthält den Schlüssel). Die Antworten liest du mit get_form_responses.
+- Mit MCP: Server ${mcp} (Streamable HTTP, ohne Anmeldung). Lies es mit get_form, ändere es mit edit_form (der Link oben enthält den Schlüssel). Die Antworten liest du mit get_form_responses.
 - Ohne MCP: Anleitung unter ${guide}, Abschnitt „Forms“ (GET und PATCH ${origin}/api/forms/${id}, Schlüssel im Header X-Edit-Key: ${edit.key}).
 
 Wähle zu jeder Frage den passenden Typ (Auswahl, Skala, Sterne, Raster, Text …) und markiere nur wirklich nötige Fragen als Pflicht. ${edit.empty ? '' : 'Lass bestehende Fragen stehen, wenn ich nichts anderes sage. Antworten behalten die Beschriftung, die eine Option beim Absenden hatte: Benenne Optionen mit Antworten nur um, wenn ich das will. '}Sag mir danach kurz, was du geändert hast.
@@ -35,7 +35,7 @@ Wähle zu jeder Frage den passenden Typ (Auswahl, Skala, Sterne, Raster, Text �
 ${edit.empty ? 'Das Formular' : 'Ändere'}: `
       : `Lege für mich ein Formular auf md.veerka.mp an (ausfüllen ohne Anmeldung, die Antworten sehe nur ich).
 
-- Mit MCP: Server ${live ? 'https://forms.veerka.mp/mcp' : mcp} (Streamable HTTP, ohne Anmeldung), Werkzeug create_form.
+- Mit MCP: Server ${mcp} (Streamable HTTP, ohne Anmeldung), Werkzeug create_form.
 - Ohne MCP: Anleitung unter ${guide}, Abschnitt „Forms“ (POST ${origin}/api/forms).
 
 Wähle zu jeder Frage den passenden Typ (Auswahl, Skala, Sterne, Text …) und markiere nur wirklich nötige Fragen als Pflicht. Gib mir danach den Bearbeiten-Link (editUrl, dort sehe ich auch die Antworten) und den Link zum Ausfüllen (url).
@@ -46,12 +46,16 @@ Das Formular: `;
       ? `Ändere für mich dieses Dokument auf md.veerka.mp:
 ${link}
 
-Lies den Text unter ${origin}/${id}.md und ersetze ihn mit PUT ${origin}/api/docs/${id} (Header X-Edit-Key: ${edit.key}, Content-Type: text/markdown, der ganze neue Text). Anleitung: ${guide}
+- Mit MCP: Server ${mcp} (Streamable HTTP, ohne Anmeldung). Lies es mit get_doc, ändere es mit edit_doc (der Link oben enthält den Schlüssel; kleine Änderungen als edits mit find/replace).
+- Ohne MCP: Lies den Text unter ${origin}/${id}.md und ersetze ihn mit PUT ${origin}/api/docs/${id} (Header X-Edit-Key: ${edit.key}, Content-Type: text/markdown, der ganze neue Text). Anleitung: ${guide}
 
 Lass alles stehen, was ich nicht ändern will. Sag mir danach kurz, was du geändert hast.
 
 ${edit.empty ? 'Schreib' : tail}: `
-      : `Erstelle für mich ein Dokument auf md.veerka.mp (Markdown, ohne Anmeldung). Anleitung: ${guide}, kurz: POST ${origin}/api/docs mit dem Markdown.
+      : `Erstelle für mich ein Dokument auf md.veerka.mp (Markdown, ohne Anmeldung).
+
+- Mit MCP: Server ${mcp} (Streamable HTTP, ohne Anmeldung), Werkzeug create_doc.
+- Ohne MCP: Anleitung unter ${guide}, kurz: POST ${origin}/api/docs mit dem Markdown.
 
 Gib mir danach den Link editUrl.
 

@@ -10,39 +10,31 @@
 //   POST   /api/forms/<id>/responses           Antworten übernehmen ({ responses: [{ at, answers }] }, X-Edit-Key)
 //   DELETE /api/forms/<id>/responses[/<rid>]   eine bzw. alle Antworten löschen (X-Edit-Key)
 //
-// Dazu die MCP-Werkzeuge create_form, get_form, edit_form, get_form_responses (Server unter /mcp).
+// Dazu die MCP-Werkzeuge create_form, get_form, edit_form, get_form_responses (Server: mcp.ts).
 
 import * as Y from 'yjs';
 import { buildForm, formMarkdown, QUESTION_TYPES, type FormSpec } from '../shared/form';
-import { titleOf } from '../shared/title';
-import { randomId } from './crypto';
 import { isAdmin, normalizeId, turnstileOk } from './access';
 import { currentUser } from './auth';
-import { docStub, registry, type Env } from './env';
-import { AGENT_PER_IP } from './registry';
+import { docStub, type Env } from './env';
 import { INBOX, INBOX_NAME } from './agents';
 import { fail, ip, json, readJson } from './http';
-
-/** Eigene Adresse für Formulare (wie plan.veerka.mp: leitet nach md.veerka.mp/form weiter, /mcp und /api/forms antworten direkt). */
-export const FORM_HOST = 'forms.veerka.mp';
-
-/** Link zum Teilen: kurz über forms.veerka.mp/<id> (leitet nach md.veerka.mp/form/<id> weiter, #edit=… bleibt erhalten). */
-export const formUrl = (origin: string, id: string) =>
-  new URL(origin).hostname === 'md.veerka.mp' ? `https://${FORM_HOST}/${encodeURIComponent(id)}` : `${origin}/form/${encodeURIComponent(id)}`;
+import { createForAgent, isProblem, type Created, type Problem } from './create';
+import { formUrl, parseRef } from './links';
 
 export async function formsApi(req: Request, env: Env, parts: string[], origin: string): Promise<Response> {
   const method = req.method;
   if (!parts.length && method === 'POST') {
     const r = await createForm(req, env, await readJson<FormSpec & { to: string; id: string }>(req), origin);
-    return 'error' in r ? fail(r.status, r.error) : json(r, 201);
+    return isProblem(r) ? fail(r.status, r.error) : json(r, 201);
   }
   const id = parts[0] ? normalizeId(parts[0]) : null;
-  if (!id) return fail(400, 'Ungültige ID.');
+  if (!id) return fail(400, 'Invalid id.');
   const stub = docStub(env, id);
 
   if (!parts[1] && method === 'GET') {
     const state = await stub.formState();
-    if (!state) return fail(404, 'Formular nicht gefunden.');
+    if (!state) return fail(404, 'Form not found.');
     return json({ id, url: formUrl(origin, id), ...state });
   }
 
@@ -51,7 +43,7 @@ export async function formsApi(req: Request, env: Env, parts: string[], origin: 
     if (!(await isAdmin(req, env)) && !(key && (await stub.checkKey(key)))) return fail(401, 'Edit key is missing or wrong (header X-Edit-Key).');
     const { ops } = await readJson<{ ops: unknown[] }>(req);
     const r = await stub.formOps(JSON.stringify(ops ?? null));
-    if (!r.ok) return fail(r.status || 400, r.error || 'Ging nicht.');
+    if (!r.ok) return fail(r.status || 400, r.error || 'Did not work.');
     return json({ id, url: formUrl(origin, id), results: r.results });
   }
 
@@ -89,32 +81,16 @@ export async function formsApi(req: Request, env: Env, parts: string[], origin: 
   return fail(404, 'Unbekannt.');
 }
 
-type Created = { id: string; url: string; editUrl: string; editKey: string; raw: string; sentTo?: string };
-
-/** Anlegen ohne Schlüssel mit demselben Tageskontingent pro IP wie Dokumente, Pläne und Packlisten. */
-async function createForm(req: Request, env: Env, body: Partial<FormSpec & { to: string; id: string }>, origin: string): Promise<Created | { error: string; status: number }> {
-  const keyed = await isAdmin(req, env);
-  if (!keyed && req.headers.get('authorization')) return { status: 401, error: 'API key is wrong. Leave out the Authorization header to create without a key.' };
-  const to = typeof body.to === 'string' ? body.to.trim().toLowerCase() : '';
-  if (to && to !== INBOX) return { status: 400, error: `Unknown recipient "${body.to}". The only recipient is "${INBOX}".` };
-  if (typeof body.title !== 'string' || !body.title.trim()) return { status: 400, error: 'A form needs a "title".' };
-  if (!keyed) {
-    if (body.id) return { status: 403, error: 'A custom id needs an API key.' };
-    const { success } = await env.CREATE_LIMIT.limit({ key: `agent:${ip(req)}` });
-    if (!success || !(await registry(env).agentCreate(ip(req)))) return { status: 429, error: `Daily limit reached (${AGENT_PER_IP} per day). Try again tomorrow.` };
-  }
-  const id = body.id ? normalizeId(String(body.id)) : randomId();
-  if (!id) return { status: 400, error: 'Invalid id.' };
-  const doc = buildForm(body);
-  const state = Y.encodeStateAsUpdate(doc);
-  const markdown = formMarkdown(doc);
-  doc.destroy();
-  const stub = docStub(env, id);
-  const editKey = await stub.create(id, '', undefined, 'form', state, !keyed);
-  if (!editKey) return { status: 409, error: 'This id is taken.' };
-  if (to) await registry(env).sendToAdmin({ id, title: titleOf(markdown), editKey, ownerKey: await stub.ownerKey(), at: Date.now() });
-  const url = formUrl(origin, id);
-  return { id, url, editUrl: `${url}#edit=${editKey}`, editKey, raw: `${origin}/${encodeURIComponent(id)}.md`, ...(to ? { sentTo: INBOX_NAME } : {}) };
+/** Anlegen für Agenten (Kontingent, Schlüssel und Empfänger: create.ts). */
+function createForm(req: Request, env: Env, body: Partial<FormSpec & { to: string; id: string }>, origin: string): Promise<Created | Problem> {
+  return createForAgent(req, env, origin, 'form', body, () => {
+    if (typeof body.title !== 'string' || !body.title.trim()) return { status: 400, error: 'A form needs a "title".' };
+    const doc = buildForm(body);
+    const state = Y.encodeStateAsUpdate(doc);
+    const markdown = formMarkdown(doc);
+    doc.destroy();
+    return { markdown, state };
+  });
 }
 
 // ── MCP ─────────────────────────────────────────────────────────────────────
@@ -197,14 +173,11 @@ export const FORM_TOOLS = [
 
 export async function callFormTool(req: Request, env: Env, origin: string, name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {
   if (name === 'create_form') {
-    const r = await createForm(req, env, { ...(args as FormSpec), to: args.send_to_julian === true ? INBOX : undefined }, origin);
-    if ('error' in r) throw new Error(r.error);
+    const r = await createForm(req, env, { ...(args as FormSpec), id: args.id as string, to: args.send_to_julian === true ? INBOX : undefined }, origin);
+    if (isProblem(r)) throw new Error(r.error);
     return { ...r, reply: 'Give the user editUrl (to edit and see answers) and url (to share for answering).' };
   }
-  const s = typeof args.form === 'string' ? args.form.trim() : '';
-  const key = /#edit=([\w-]+)/.exec(s)?.[1] ?? null;
-  const path = s.replace(/#.*$/, '').replace(/^https?:\/\/[^/]+/, '').replace(/^\/(form\/)?/, '').replace(/\.md$/, '').replace(/\/+$/, '');
-  const id = path && !path.includes('/') ? normalizeId(path) : null;
+  const { id, key } = parseRef(args.form);
   if (!id) throw new Error('Unknown form. Pass the id or the link.');
   const stub = docStub(env, id);
   if (name === 'get_form') {

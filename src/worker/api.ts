@@ -1,12 +1,10 @@
 // JSON-API unter /api/… (Übersicht der Routen in index.ts).
 
-import { randomId, randomToken, signToken, verifyTotp } from './crypto';
-import { MAX_CHARS, docKind } from './doc';
+import { randomToken, signToken, verifyTotp } from './crypto';
+import { MAX_CHARS, SHARE_FOR, docKind } from './doc';
 import { packUmzug } from './packliste';
 import { accountStub, docStub, registry, type Env } from './env';
-import { AGENT_PER_IP } from './registry';
-import { INBOX, INBOX_NAME, INBOX_TAG } from './agents';
-import { titleOf } from '../shared/title';
+import { INBOX_TAG } from './agents';
 import { clearSessionCookie, currentUser } from './auth';
 import type { AccountDoc } from './account';
 import { canEdit, isAdmin, isAdminUser, isOwner, normalizeId, turnstileOk } from './access';
@@ -15,15 +13,16 @@ import { fxRates } from './fx';
 import { linkPreview } from './link-preview';
 import { deleteAllMemoFiles, memosApi, queueAdminMemos } from './memos';
 import { accountBoot } from './pages';
-import { planOrigin, plansApi } from './plans';
+import { plansApi } from './plans';
 import { packsApi } from './packs';
 import { formsApi } from './forms';
+import { createDoc } from './docs';
+import { isProblem } from './create';
+import { linkOrigin, urlOf } from './links';
 
 const ADMIN_TTL = 12 * 3600;
 const MAX_IMAGE = 6 * 1024 * 1024;
 const IMAGE_TYPES: Record<string, string> = { 'image/webp': 'webp', 'image/jpeg': 'jpg', 'image/png': 'png', 'image/gif': 'gif', 'image/avif': 'avif' };
-/** Höchstlänge für Dokumente von Agenten ohne API-Schlüssel. */
-export const MAX_AGENT_CHARS = 200_000;
 const BAD_ID = 'Ungültige Adresse. Erlaubt: Buchstaben, Ziffern, - und _ (max. 80).';
 
 const docUrl = (req: Request, id: string) => `${origin(req)}/${encodeURIComponent(id)}`;
@@ -33,6 +32,7 @@ export async function api(req: Request, env: Env, url: URL, ctx: ExecutionContex
   const method = req.method;
 
   if (parts[0] === 'unlock' && method === 'POST') return unlock(req, env);
+  if (parts[0] === 'open' && method === 'POST') return openByCode(req, env);
   if (parts[0] === 'fx' && method === 'GET') {
     const rates = await fxRates();
     if (!rates) return fail(503, 'Keine Kurse.');
@@ -48,8 +48,8 @@ export async function api(req: Request, env: Env, url: URL, ctx: ExecutionContex
   }
   if (parts[0] === 'docs') return docs(req, env, url, parts.slice(1));
   if (parts[0] === 'plans') return plansApi(req, env, parts.slice(1));
-  if (parts[0] === 'packs') return packsApi(req, env, parts.slice(1), planOrigin(req));
-  if (parts[0] === 'forms') return formsApi(req, env, parts.slice(1), planOrigin(req));
+  if (parts[0] === 'packs') return packsApi(req, env, parts.slice(1), linkOrigin(req));
+  if (parts[0] === 'forms') return formsApi(req, env, parts.slice(1), linkOrigin(req));
   return fail(404, 'Unbekannt.');
 }
 
@@ -58,42 +58,24 @@ export async function api(req: Request, env: Env, url: URL, ctx: ExecutionContex
 async function docs(req: Request, env: Env, url: URL, parts: string[]): Promise<Response> {
   const method = req.method;
 
-  // POST /api/docs – Agent legt ein Dokument an. Mit API-Schlüssel ohne
-  // Grenzen und mit Wunsch-Adresse; ohne (fremde Agenten, Anleitung in
-  // /llms.txt) nur zufällige Adressen, kürzere Texte und ein Tageskontingent.
+  // POST /api/docs – Agent legt ein Dokument an (Regeln in create.ts und docs.ts).
   if (!parts.length && method === 'POST') {
-    const keyed = await isAdmin(req, env);
-    if (!keyed && req.headers.get('authorization')) return fail(401, 'API key is wrong. Leave out the Authorization header to publish without a key.');
-    const { markdown, id: wanted, to } = await readMarkdownBody(req);
-    if (to && to.toLowerCase() !== INBOX) return fail(400, `Unknown recipient "${to}". The only recipient is "${INBOX}".`);
-    if (!keyed) {
-      if (wanted) return fail(403, 'A custom id needs an API key. Leave out "id" to get a random address.');
-      if (!markdown.trim()) return fail(400, 'Empty document. Send the Markdown as the request body.');
-      if (markdown.length > MAX_AGENT_CHARS) return fail(413, `Too long: at most ${MAX_AGENT_CHARS} characters without an API key.`);
-      const { success } = await env.CREATE_LIMIT.limit({ key: `agent:${ip(req)}` });
-      if (!success || !(await registry(env).agentCreate(ip(req)))) return fail(429, `Daily limit reached (${AGENT_PER_IP} documents per day). Try again tomorrow.`);
-    }
-    if (markdown.length > MAX_CHARS) return fail(413, 'Text zu lang.');
-    const id = wanted ? normalizeId(wanted) : randomId();
-    if (!id) return fail(400, BAD_ID);
-    const editKey = await docStub(env, id).create(id, markdown, undefined, 'md', undefined, !keyed);
-    if (!editKey) return fail(409, 'Diese ID ist schon vergeben.');
-    // An Julian: landet mit Tag „Agent“ in der Dokumentliste des Admin-Kontos.
-    if (to) await registry(env).sendToAdmin({ id, title: titleOf(markdown), editKey, ownerKey: await docStub(env, id).ownerKey(), at: Date.now() });
-    return json({ id, url: docUrl(req, id), editUrl: `${docUrl(req, id)}#edit=${editKey}`, raw: `${docUrl(req, id)}.md`, editKey, ...(to ? { sentTo: INBOX_NAME } : {}) }, 201);
+    const body = await readMarkdownBody(req);
+    const r = await createDoc(req, env, origin(req), body);
+    return isProblem(r) ? fail(r.status, r.error) : json(r, 201);
   }
 
   const id = parts[0] ? normalizeId(parts[0]) : null;
-  if (!id) return fail(400, 'Ungültige ID.');
+  if (!id) return fail(400, 'Invalid id.');
   const stub = docStub(env, id);
   const action = parts[1];
 
   if (!action && method === 'GET') {
     const info = await stub.info(true);
     if (info.movedTo) return Response.redirect(`${origin(req)}/api/docs/${encodeURIComponent(info.movedTo)}`, 301);
-    if (!info.exists) return fail(404, 'Dokument nicht gefunden.');
+    if (!info.exists) return fail(404, 'Document not found.');
     if (info.trashed) {
-      if (!(await isOwner(req, env, id))) return fail(410, 'Dokument wurde gelöscht.');
+      if (!(await isOwner(req, env, id))) return fail(410, 'Document was deleted.');
       const p = await stub.peek();
       return json({ id, title: p?.title || '', markdown: p?.markdown || '', trashed: info.trashed, url: docUrl(req, id) });
     }
@@ -101,12 +83,12 @@ async function docs(req: Request, env: Env, url: URL, parts: string[]): Promise<
   }
 
   if (!action && method === 'PUT') {
-    if (!(await canEdit(req, env, id))) return fail(401, 'Keine Berechtigung.');
+    if (!(await canEdit(req, env, id))) return fail(401, 'Edit key is missing or wrong (header X-Edit-Key).');
     const { markdown } = await readMarkdownBody(req);
-    if (markdown.length > MAX_CHARS) return fail(413, 'Text zu lang.');
+    if (markdown.length > MAX_CHARS) return fail(413, 'Too long.');
     const kind = (await stub.info()).kind;
-    if (kind && kind !== 'md') return fail(409, kind === 'plan' ? 'Dienstpläne lassen sich nicht als Markdown ersetzen. Änderungen: PATCH /api/plans/<id> (siehe /llms.txt).' : kind === 'pack' ? 'Packlisten lassen sich nicht als Markdown ersetzen.' : kind === 'form' ? 'Formulare lassen sich nicht als Markdown ersetzen.' : 'Boards lassen sich nicht als Markdown ersetzen.');
-    if (!(await stub.replace(markdown))) return fail(404, 'Dokument nicht gefunden.');
+    if (kind && kind !== 'md') return fail(409, kind === 'board' ? 'Boards cannot be replaced as Markdown.' : `This is not a Markdown document. Change it with PATCH /api/${kind}s/<id> (see /llms.txt).`);
+    if (!(await stub.replace(markdown))) return fail(404, 'Document not found.');
     return json({ id, url: docUrl(req, id) });
   }
 
@@ -200,11 +182,11 @@ async function docs(req: Request, env: Env, url: URL, parts: string[]): Promise<
   }
 
   // Code zum Freischalten für andere: nur wer selbst bearbeiten darf.
+  // Der Code gilt überall (md.veerka.mp/code), darum vergibt ihn die Registry.
   if (action === 'code' && method === 'POST') {
     if (!(await canEdit(req, env, id))) return fail(401, 'Keine Berechtigung.');
-    const share = await stub.shareCode();
-    if (!share) return fail(404, 'Dokument nicht gefunden.');
-    return json(share);
+    if (!(await stub.getEditKey())) return fail(404, 'Dokument nicht gefunden.');
+    return json(await registry(env).shareCode(id, SHARE_FOR));
   }
 
   if (action === 'pin' && method === 'POST') {
@@ -278,13 +260,31 @@ async function me(req: Request, env: Env, parts: string[], ctx: ExecutionContext
   return fail(404, 'Unbekannt.');
 }
 
-// ── Freischalten mit 2FA-Code ───────────────────────────────────────────────
+// ── Freischalten mit Code ───────────────────────────────────────────────────
 
 /**
- * POST /api/unlock { code, doc? }: mit Dokument nur dessen Schlüssel, ohne
- * Dokument ein Admin-Token für /admin. Im Dokument gilt auch dessen Code zum
- * Freischalten (aus „Teilen“); der gibt nur das Bearbeitungsrecht, nicht das
- * Löschen.
+ * POST /api/open { code }: Code aus „Teilen“ (6 Ziffern) → das Dokument dazu
+ * samt Bearbeitungsschlüssel, egal wo man ihn eingibt. Eigene Bremse für
+ * Fehlversuche, getrennt von der 2FA: Wer hier rät, sperrt nicht /admin.
+ */
+async function openByCode(req: Request, env: Env): Promise<Response> {
+  const { code } = await readJson<{ code: string }>(req);
+  const reg = registry(env);
+  const who = ip(req);
+  if (!(await reg.codeAllowed(who))) return fail(429, 'Zu viele Fehlversuche. Bitte in einer Stunde erneut probieren.');
+  const id = typeof code === 'string' ? await reg.lookupShareCode(code) : null;
+  if (!id) {
+    await reg.recordCodeFail(who);
+    return fail(401, 'Code stimmt nicht oder ist abgelaufen.');
+  }
+  return unlockDoc(req, env, id, false);
+}
+
+/**
+ * POST /api/unlock { code, doc? }: 2FA-Code. Mit Dokument dessen Schlüssel
+ * (auch zum Löschen), ohne Dokument ein Admin-Token für /admin. Ein Code aus
+ * „Teilen“ gilt hier auch (unter der strengeren 2FA-Bremse) und öffnet sein
+ * Dokument, nicht unbedingt das in `doc`; nur zum Bearbeiten, nicht zum Löschen.
  */
 async function unlock(req: Request, env: Env): Promise<Response> {
   const body = await readJson<{ code: string; doc: string }>(req);
@@ -299,8 +299,8 @@ async function unlock(req: Request, env: Env): Promise<Response> {
   const reg = registry(env);
   const who = ip(req);
   if (!(await reg.unlockAllowed(who))) return fail(429, 'Zu viele Fehlversuche. Bitte in einer Stunde erneut probieren.');
-  const docId = doc ? normalizeId(doc) : null;
-  if (docId && (await docStub(env, docId).checkShareCode(body.code))) return unlockDoc(req, env, docId, false);
+  const shared = doc && typeof body.code === 'string' ? await reg.lookupShareCode(body.code) : null;
+  if (shared) return unlockDoc(req, env, shared, false);
   const match = twoFa ? await verifyTotp(env.TOTP_SECRET!, body.code) : null;
   if (!match) {
     await reg.recordFail(who);
@@ -315,17 +315,22 @@ async function unlock(req: Request, env: Env): Promise<Response> {
 
 /**
  * Bearbeitungsschlüssel eines Dokuments (nach geprüftem Code bzw. Admin), mit
- * `owner` auch der Besitzer-Schlüssel zum Löschen.
+ * `owner` auch der Besitzer-Schlüssel zum Löschen. Dazu ID, Art und Link,
+ * damit der Browser hinspringen kann (der Code kann zu einem anderen
+ * Dokument gehören als dem offenen).
  */
 async function unlockDoc(req: Request, env: Env, raw: string, owner: boolean): Promise<Response> {
-  const id = normalizeId(raw);
+  let id = normalizeId(raw);
   if (!id) return fail(400, 'Ungültige ID.');
+  let info = await docStub(env, id).info();
+  if (info.movedTo) { id = info.movedTo; info = await docStub(env, id).info(); }
   const stub = docStub(env, id);
   const editKey = await stub.getEditKey();
   if (!editKey) return fail(404, 'Dokument nicht gefunden.');
   // Wer mit 2FA freischalten darf, darf das Dokument auch löschen (gilt so auch für alte Dokumente).
   const ownerKey = owner ? await stub.ensureOwnerKey() : null;
+  const kind = info.kind || 'md';
   const user = await currentUser(req, env);
-  if (user) await accountStub(env, user.sub).upsert([{ id, editKey, ownerKey, opened: Date.now() }]);
-  return json({ editKey, ownerKey });
+  if (user) await accountStub(env, user.sub).upsert([{ id, editKey, ownerKey, opened: Date.now(), title: info.title, kind: kind === 'md' ? '' : kind }]);
+  return json({ id, kind, title: info.title, url: urlOf(linkOrigin(req), id, kind), editKey, ownerKey });
 }

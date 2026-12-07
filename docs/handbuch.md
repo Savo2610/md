@@ -14,12 +14,16 @@ Ein Cloudflare Worker, ein Durable Object pro Dokument, Bilder in R2.
 - Bestehende Dokumente öffnen in der Ansicht. Bearbeitungsrechte gelten immer
   für ein einzelnes Dokument und werden im Browser gespeichert: wer es angelegt
   hat, wer den Bearbeiten-Link öffnet (startet direkt im Bearbeiten-Modus), oder
-  wer im Dokument den 2FA-Code eingibt (⋯ → Mit Code freischalten).
+  wer im Dokument den 2FA-Code eingibt (⋯ → Code eingeben).
 - Code statt Link: Wer bearbeiten darf, holt unter Teilen → „Per Code“ einen
-  6-stelligen Code. Er gilt nur für dieses Dokument, 15 Minuten ab dem letzten
-  Abruf (`SHARE_FOR` in `src/worker/doc.ts`), beliebig oft, und wird wie der
-  2FA-Code unter ⋯ → Mit Code freischalten eingegeben. Er gibt nur das
-  Bearbeitungsrecht, nicht das Löschen; Fehlversuche zählen zur selben Sperre.
+  6-stelligen Code. Eingegeben auf `md.veerka.mp/code` (oder md-Menü → Code
+  eingeben, überall) öffnet er direkt das Dokument mit Bearbeitungsrecht, ohne
+  dass man den Link schicken muss. Die Registry vergibt die Codes (`share_codes`),
+  so führt jeder aktive Code zu genau einem Dokument. Er gilt 15 Minuten ab dem
+  letzten Abruf (`SHARE_FOR` in `src/worker/doc.ts`), beliebig oft, und gibt
+  nur das Bearbeitungsrecht, nicht das Löschen. Fehlversuche auf `/api/open`
+  haben eine eigene Sperre (10 pro IP, 100 insgesamt pro Stunde), getrennt von
+  der 2FA, damit Raten nicht `/admin` sperrt. `/code?c=<code>` schickt ihn gleich ab.
 - Adresse nachträglich ändern: Teilen → Stift neben dem Leselink. Bilder und Bearbeiten-Links
   bleiben gültig. War die alte Adresse zufällig erzeugt, leitet sie weiter;
   selbst gewählte Namen werden wieder frei (keine Alias-Ketten).
@@ -249,8 +253,12 @@ Live-Test ohne 2FA-Teil:
 | Datei | Inhalt |
 | --- | --- |
 | `src/worker/index.ts` | Routen-Übersicht, Einstieg, Dokumentseite (serverseitig gerendert) |
-| `src/worker/api.ts` | JSON-API: Dokumente, Konto-Liste, Freischalten mit 2FA |
+| `src/worker/api.ts` | JSON-API: Dokumente, Konto-Liste, Freischalten mit 2FA bzw. Code |
 | `src/worker/agents.ts` | Anleitung für fremde KI-Agenten (`/llms.txt`), Agenten-Erkennung auf `/` |
+| `src/worker/mcp.ts` | MCP-Server `md` unter `/mcp`: ein Server für alle Arten |
+| `src/worker/create.ts` | Anlegen für Agenten, für alle Arten gleich (Schlüssel, Kontingent, „an Julian“) |
+| `src/worker/links.ts` | Kurze Links je Art, Link/ID/#edit= → Dokument und Schlüssel |
+| `src/worker/docs.ts` | Dokumente für Agenten: Anlegen, MCP `create_doc`, `get_doc`, `edit_doc` |
 | `src/worker/access.ts` | Rechte: Adressen prüfen, Admin, Ersteller, Bearbeiten, Turnstile |
 | `src/worker/pages.ts` | HTML-Gerüst, Sicherheits-Header (CSP), Markdown-Rohtext, Datenschutz |
 | `src/worker/memos.ts` | Memos: Seite, API, Anhänge, Funk, Memo → Dokument |
@@ -259,7 +267,7 @@ Live-Test ohne 2FA-Teil:
 | `src/worker/packliste.ts` | Umzug aus der alten Packliste (Firebase) |
 | `src/worker/http.ts` | Kleine Helfer für Antworten und Anfragen |
 | `src/worker/doc.ts` | Durable Object pro Dokument: Yjs-Updates in SQLite, WebSockets, Ablauf |
-| `src/worker/registry.ts` | Übersicht aller Dokumente, Fehlversuche, verbrauchte Codes |
+| `src/worker/registry.ts` | Übersicht aller Dokumente, Fehlversuche, verbrauchte Codes, Codes aus „Teilen“ |
 | `src/worker/auth.ts` | Google-Login (OIDC + PKCE), Sitzungs-Cookie |
 | `src/worker/account.ts` | Durable Object pro Konto: Dokumentliste, Schlüssel, Tags, Memos |
 | `src/shared/render.ts` | Markdown → HTML (Server und Browser), HackMD-Erweiterungen |
@@ -269,7 +277,8 @@ Live-Test ohne 2FA-Teil:
 | `src/shared/board.ts` | Board-Datenmodell, Board → Markdown (Server und Browser) |
 | `src/client/table.ts` | Tabellen: Tab/Enter, Ausrichten, Einfügen aus Tabellenprogrammen |
 | `src/client/settings.ts` | Einstellungen (Darstellung, Öffnen, Name, Rechtschreibung) |
-| `src/client/home.ts` | Übersicht (`/home`): Liste, Suche, Tag-Filter, Konto |
+| `src/client/home.ts` | Übersicht (`/home`): Neu für jede Art, Liste, Suche, Tag-Filter, Konto |
+| `src/client/code.ts` | Code eingeben (`/code`) |
 | `src/client/memos.ts` | Memos (`/memos`): Liste, Tags, Anhänge anzeigen, Bearbeiten/Löschen, Offline-Warteschlange |
 | `src/client/memo-editor.ts` | Memo-Eingabe: CodeMirror, Anhänge, Sprachmemo, Standort |
 | `src/client/cmkit.ts` | Gemeinsame CodeMirror-Teile (Hervorhebung, Formatier-Kürzel) |
@@ -282,6 +291,13 @@ Live-Test ohne 2FA-Teil:
 
 
 ## API für Agenten
+
+Ein MCP-Server für alles: `md.veerka.mp/mcp` (`src/worker/mcp.ts`), Werkzeuge
+immer `create_*`, `get_*`, `edit_*` je Art (`doc`, `plan`, `pack`, `form`),
+dazu `get_form_responses`. `get_doc` liest jeden md-Link. `edit_doc` ersetzt den
+ganzen Text oder ändert gezielt (`find`/`replace`, `append`), so bleiben
+gleichzeitige Änderungen anderer erhalten. `plan.veerka.mp/mcp` und
+`forms.veerka.mp/mcp` antworten weiter genauso (alte Einrichtungen).
 
 Fremde Agenten brauchen keinen Schlüssel. Die Anleitung für sie steht unter
 `/llms.txt` (`src/worker/agents.ts`). Dieselbe Anleitung bekommt, wer `/` ohne
