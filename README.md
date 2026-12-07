@@ -120,8 +120,8 @@ Person, auch wenn mehrere gleichzeitig tippen.
 Agenten legen Pläne über MCP an (`https://md.veerka.mp/mcp`, Werkzeuge
 `create_plan`, `get_plan`, `edit_plan`) oder per `POST /api/plans`, und
 geben den Planungs-Link zurück, mit dem man danach im Browser weitermacht.
-Packlisten gehen genauso (`create_pack`, `get_pack`, `edit_pack` bzw.
-`/api/packs`). „Mit KI erstellen“ und „Mit KI bearbeiten“ in Dokumenten,
+Derselbe Server kann Dokumente (`create_doc`, `get_doc`, `edit_doc`),
+Packlisten (`create_pack` …) und Formulare (`create_form` …). „Mit KI erstellen“ und „Mit KI bearbeiten“ in Dokumenten,
 Packlisten und Dienstplänen geben einen fertigen Prompt dafür zum Kopieren.
 
 ## Formulare

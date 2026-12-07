@@ -255,12 +255,12 @@ export function toast(msg: string) {
 
 // ── 2FA-Code eingeben ───────────────────────────────────────────────────────
 
-export function codeForm(onSubmit: (code: string) => Promise<string | null>): HTMLFormElement {
+export function codeForm(onSubmit: (code: string) => Promise<string | null>, label = 'Freischalten'): HTMLFormElement {
   const input = el('input', {
     type: 'text', inputmode: 'numeric', autocomplete: 'one-time-code', pattern: '[0-9]{6}', maxlength: '6',
     placeholder: '000000', class: 'code', 'aria-label': '6-stelliger Code',
   }) as HTMLInputElement;
-  const submit = el('button', { type: 'submit', class: 'primary' }, 'Freischalten');
+  const submit = el('button', { type: 'submit', class: 'primary' }, label);
   const err = el('p', { class: 'error', role: 'alert' });
   const form = el('form', { class: 'codeform' }, el('div', { class: 'row' }, input, submit), err);
   input.addEventListener('input', () => {
@@ -280,27 +280,59 @@ export function codeForm(onSubmit: (code: string) => Promise<string | null>): HT
   return form;
 }
 
-export async function unlock(code: string, doc?: string): Promise<{ ok: true; editKey: string | null } | { ok: false; error: string }> {
-  const res = await fetch('/api/unlock', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ code, doc }),
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) return { ok: false, error: data.error || 'Freischalten fehlgeschlagen.' };
-  if (data.token) setAdminToken(data.token, data.expiresIn);
-  if (doc && data.ownerKey) store.set(`md:owner:${doc}`, data.ownerKey);
-  return { ok: true, editKey: data.editKey ?? null };
+/** Ergebnis eines Codes: das Dokument dazu (kann ein anderes als das offene sein). */
+export type Unlocked = { ok: true; id: string; kind: DocKind | 'md'; editKey: string | null } | { ok: false; error: string };
+
+async function post(path: string, body: object): Promise<{ ok: boolean; data: Record<string, unknown> }> {
+  const res = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  return { ok: res.ok, data: await res.json().catch(() => ({})) };
 }
 
+/** 2FA-Code (Admin) oder, mit `doc`, auch ein Code aus „Teilen“. */
+export async function unlock(code: string, doc?: string): Promise<Unlocked> {
+  const { ok, data } = await post('/api/unlock', { code, doc });
+  if (!ok) return { ok: false, error: String(data.error || 'Freischalten fehlgeschlagen.') };
+  if (data.token) setAdminToken(String(data.token), Number(data.expiresIn));
+  const id = String(data.id || doc || '');
+  if (id && data.ownerKey) store.set(`md:owner:${id}`, String(data.ownerKey));
+  return { ok: true, id, kind: (data.kind as DocKind) || 'md', editKey: (data.editKey as string) ?? null };
+}
+
+/** Code aus „Teilen“, egal wo eingegeben. */
+export async function openWithCode(code: string): Promise<Unlocked> {
+  const { ok, data } = await post('/api/open', { code });
+  if (!ok) return { ok: false, error: String(data.error || 'Code stimmt nicht.') };
+  return { ok: true, id: String(data.id), kind: (data.kind as DocKind) || 'md', editKey: (data.editKey as string) ?? null };
+}
+
+/** Zum Dokument eines Codes springen, gleich mit Bearbeitungsrecht. */
+export function goToUnlocked(r: { id: string; kind: DocKind | 'md'; editKey: string | null }) {
+  location.href = `${docHref(r.id, r.kind === 'md' ? undefined : r.kind)}${r.editKey ? `#edit=${r.editKey}` : ''}`;
+}
+
+/** „Code eingeben“ aus dem Menü: öffnet das Dokument zum Code. */
+export function codeDialog() {
+  const body = el('div', {});
+  const d = dialog('Code eingeben', body);
+  body.append(codeForm(async code => {
+    const r = await openWithCode(code);
+    if (!r.ok) return r.error;
+    d.close();
+    goToUnlocked(r);
+    return null;
+  }, 'Öffnen'));
+}
+
+/** „Code eingeben“ in einem Dokument ohne Bearbeitungsrecht. Gehört der Code zu einem anderen, geht es dorthin. */
 export function unlockDialog(docId: string, done: (editKey: string | null) => void) {
   const body = el('div', {});
-  const d = dialog('Mit Code freischalten', body);
+  const d = dialog('Code eingeben', body);
   body.append(codeForm(async code => {
     const r = await unlock(code, docId);
     if (!r.ok) return r.error;
     d.close();
-    done(r.editKey);
+    if (r.id && r.id !== docId) goToUnlocked(r);
+    else done(r.editKey);
     return null;
   }));
 }

@@ -4,28 +4,25 @@
 //   GET   /api/packs/<id>     Liste als JSON (Artikel mit IDs, wie viel eingepackt ist)
 //   PATCH /api/packs/<id>     Änderungen ({ ops: [...] }, X-Edit-Key oder Bearer API_KEY)
 //
-// Dazu die MCP-Werkzeuge create_pack, get_pack, edit_pack (Server unter /mcp).
+// Dazu die MCP-Werkzeuge create_pack, get_pack, edit_pack (Server: mcp.ts).
 
 import * as Y from 'yjs';
 import { buildPack, packMarkdown, CATEGORIES, type PackOp, type PackSpec } from '../shared/pack';
-import { titleOf } from '../shared/title';
-import { randomId } from './crypto';
 import { isAdmin, normalizeId } from './access';
-import { docStub, registry, type Env } from './env';
-import { AGENT_PER_IP } from './registry';
+import { docStub, type Env } from './env';
 import { INBOX, INBOX_NAME } from './agents';
-import { fail, ip, json, readJson } from './http';
-
-export const packUrl = (origin: string, id: string) => `${origin}/pack/${encodeURIComponent(id)}`;
+import { fail, json, readJson } from './http';
+import { createForAgent, isProblem, type Created, type Problem } from './create';
+import { packUrl, parseRef } from './links';
 
 export async function packsApi(req: Request, env: Env, parts: string[], origin: string): Promise<Response> {
   const method = req.method;
   if (!parts.length && method === 'POST') {
     const r = await createPack(req, env, await readJson<PackSpec & { to: string; id: string }>(req), origin);
-    return 'error' in r ? fail(r.status, r.error) : json(r, 201);
+    return isProblem(r) ? fail(r.status, r.error) : json(r, 201);
   }
   const id = parts[0] ? normalizeId(parts[0]) : null;
-  if (!id || parts[1]) return fail(404, 'Unbekannt.');
+  if (!id || parts[1]) return fail(404, 'Unknown.');
   const stub = docStub(env, id);
   if (method === 'GET') {
     const state = await stub.packState();
@@ -37,39 +34,23 @@ export async function packsApi(req: Request, env: Env, parts: string[], origin: 
     if (!(await isAdmin(req, env)) && !(key && (await stub.checkKey(key)))) return fail(401, 'Edit key is missing or wrong (header X-Edit-Key).');
     const { ops } = await readJson<{ ops: PackOp[] }>(req);
     const r = await stub.packOps(JSON.stringify(ops ?? null));
-    if (!r.ok) return fail(r.status || 400, r.error || 'Ging nicht.');
+    if (!r.ok) return fail(r.status || 400, r.error || 'Did not work.');
     return json({ id, url: packUrl(origin, id), results: r.results });
   }
-  return fail(405, 'Methode nicht erlaubt.');
+  return fail(405, 'Method not allowed.');
 }
 
-type Created = { id: string; url: string; editUrl: string; editKey: string; raw: string; sentTo?: string };
-
-/** Anlegen ohne Schlüssel mit demselben Tageskontingent pro IP wie Dokumente und Pläne. */
-export async function createPack(req: Request, env: Env, body: Partial<PackSpec & { to: string; id: string }>, origin: string): Promise<Created | { error: string; status: number }> {
-  const keyed = await isAdmin(req, env);
-  if (!keyed && req.headers.get('authorization')) return { status: 401, error: 'API key is wrong. Leave out the Authorization header to create without a key.' };
-  const to = typeof body.to === 'string' ? body.to.trim().toLowerCase() : '';
-  if (to && to !== INBOX) return { status: 400, error: `Unknown recipient "${body.to}". The only recipient is "${INBOX}".` };
-  if (typeof body.title !== 'string' || !body.title.trim()) return { status: 400, error: 'A packing list needs a "title".' };
-  let doc: Y.Doc;
-  try { doc = buildPack(body); } catch (e) { return { status: 400, error: e instanceof Error ? e.message : String(e) }; }
-  if (!keyed) {
-    if (body.id) { doc.destroy(); return { status: 403, error: 'A custom id needs an API key.' }; }
-    const { success } = await env.CREATE_LIMIT.limit({ key: `agent:${ip(req)}` });
-    if (!success || !(await registry(env).agentCreate(ip(req)))) { doc.destroy(); return { status: 429, error: `Daily limit reached (${AGENT_PER_IP} per day). Try again tomorrow.` }; }
-  }
-  const id = body.id ? normalizeId(String(body.id)) : randomId();
-  if (!id) { doc.destroy(); return { status: 400, error: 'Invalid id.' }; }
-  const state = Y.encodeStateAsUpdate(doc);
-  const markdown = packMarkdown(doc);
-  doc.destroy();
-  const stub = docStub(env, id);
-  const editKey = await stub.create(id, '', undefined, 'pack', state, !keyed);
-  if (!editKey) return { status: 409, error: 'This id is taken.' };
-  if (to) await registry(env).sendToAdmin({ id, title: titleOf(markdown), editKey, ownerKey: await stub.ownerKey(), at: Date.now() });
-  const url = packUrl(origin, id);
-  return { id, url, editUrl: `${url}#edit=${editKey}`, editKey, raw: `${origin}/${encodeURIComponent(id)}.md`, ...(to ? { sentTo: INBOX_NAME } : {}) };
+/** Anlegen für Agenten (Kontingent, Schlüssel und Empfänger: create.ts). */
+export function createPack(req: Request, env: Env, body: Partial<PackSpec & { to: string; id: string }>, origin: string): Promise<Created | Problem> {
+  return createForAgent(req, env, origin, 'pack', body, () => {
+    if (typeof body.title !== 'string' || !body.title.trim()) return { status: 400, error: 'A packing list needs a "title".' };
+    let doc: Y.Doc;
+    try { doc = buildPack(body); } catch (e) { return { status: 400, error: e instanceof Error ? e.message : String(e) }; }
+    const state = Y.encodeStateAsUpdate(doc);
+    const markdown = packMarkdown(doc);
+    doc.destroy();
+    return { markdown, state };
+  });
 }
 
 // ── MCP ─────────────────────────────────────────────────────────────────────
@@ -128,14 +109,11 @@ export const PACK_TOOLS = [
 
 export async function callPackTool(req: Request, env: Env, origin: string, name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {
   if (name === 'create_pack') {
-    const r = await createPack(req, env, { ...(args as PackSpec), to: args.send_to_julian === true ? INBOX : undefined }, origin);
-    if ('error' in r) throw new Error(r.error);
+    const r = await createPack(req, env, { ...(args as PackSpec), id: args.id as string, to: args.send_to_julian === true ? INBOX : undefined }, origin);
+    if (isProblem(r)) throw new Error(r.error);
     return { ...r, reply: 'Give the user editUrl (to edit) and url (to share).' };
   }
-  const s = typeof args.pack === 'string' ? args.pack.trim() : '';
-  const key = /#edit=([\w-]+)/.exec(s)?.[1] ?? null;
-  const path = s.replace(/#.*$/, '').replace(/^https?:\/\/[^/]+/, '').replace(/^\/(pack\/)?/, '').replace(/\.md$/, '').replace(/\/+$/, '');
-  const id = path && !path.includes('/') ? normalizeId(path) : null;
+  const { id, key } = parseRef(args.pack);
   if (!id) throw new Error('Unknown packing list. Pass the id or the link.');
   const stub = docStub(env, id);
   if (name === 'get_pack') {

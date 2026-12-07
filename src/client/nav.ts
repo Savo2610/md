@@ -1,6 +1,7 @@
 // Menü hinter „md“: überall gleich aufgebaut, aber passend zum Werkzeug.
 //
-//   1. Was man hier tun kann (Neues Dokument, Alle Dokumente …)
+//   1. Was man hier tun kann (Neues Dokument, Alle Dokumente …), dazu überall
+//      „Code eingeben“ (Code aus „Teilen“ öffnet das Dokument dazu)
 //   2. Zuletzt geöffnet – nur von derselben Art (nicht bei Packlisten: die
 //      stehen alle als Reiter oben)
 //   3. Die anderen Werkzeuge (Dokumente, Boards, Packlisten, Memos);
@@ -11,7 +12,7 @@
 // Die Übersicht (/home) filtert über ?art=md|board nach Art; Packlisten stehen dort nicht.
 
 import { aiPrompt } from './ai';
-import { el, recent, ago, docTags, docHref, toast, recentTitle, type MenuItem, type Recent } from './ui';
+import { el, recent, ago, docTags, docHref, toast, recentTitle, codeDialog, type MenuItem, type Recent } from './ui';
 import { accountItems } from './account';
 import { fineRow } from './settings';
 import { openAsNew } from './importer';
@@ -61,6 +62,8 @@ export function toolMenu(here: Tool, current = ''): MenuItem[] {
   else if (here === 'plan') items.push(NEW.plan, ['Mit KI erstellen', () => aiPrompt('plan')], ['Alle Dienstpläne', () => go('/plan')]);
   else if (here === 'form') items.push(NEW.form, ['Alle Formulare', () => go('/form')]);
   else if (here === 'home') items.push(NEW.md, NEW.board, ['Datei öffnen …', () => openAsNew()]);
+  // Code aus „Teilen“: öffnet das Dokument dazu, egal von wo.
+  items.push(['Code eingeben', codeDialog]);
 
   if (here === 'md' || here === 'board' || here === 'plan' || here === 'form') {
     const same = recent.list().filter(r => kindOf(r) === here && r.id !== current && !r.trashed).slice(0, 5);

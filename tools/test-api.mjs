@@ -192,8 +192,16 @@ for (const round of [1, 2]) {
 }
 if (!LIVE) {
   r = await fetch(`${BASE}/api/unlock`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code: shareCode, doc: anon.id }) });
-  ok(r.status === 401 || r.status === 429, 'Code gilt nicht für andere Dokumente');
+  d = await j(r);
+  ok(r.ok && d.id === id && d.editKey === editKey, 'Code in einem anderen Dokument → öffnet sein eigenes');
 }
+// Überall einlösbar (md.veerka.mp/code).
+const open = code => fetch(`${BASE}/api/open`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code }) });
+r = await open(shareCode);
+d = await j(r);
+ok(r.ok && d.id === id && d.kind === 'md' && d.editKey === editKey && !d.ownerKey && d.url.endsWith(`/${id}`), '/api/open: Code → Dokument mit Bearbeitungsschlüssel, ohne Löschrecht');
+r = await open('12ab');
+ok(r.status === 401, '/api/open: kaputter Code → 401');
 
 // ── Umbenennen ──────────────────────────────────────────────────────────────
 const id2 = `${id}-neu`;
@@ -728,6 +736,39 @@ if (!LIVE && vars.DEV_LOGIN === '1') {
   d = await rpc({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'edit_form', arguments: { form: `${BASE}/form/${formId}#edit=${formKey}`, ops: [{ op: 'set_form', title: 'Per MCP' }] } } });
   ok(!d.result.isError && (await j(await fetch(`${BASE}/api/forms/${formId}`))).title === 'Per MCP', 'MCP edit_form mit Bearbeiten-Link');
   await fetch(`${BASE}/api/docs/${formId}`, { method: 'DELETE', headers: API });
+}
+
+// ── MCP: Dokumente ──────────────────────────────────────────────────────────
+{
+  const rpc = (body, headers = {}) => fetch(`${BASE}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...headers }, body: JSON.stringify(body) }).then(x => x.json());
+  const call = (name, args, headers) => rpc({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, headers);
+  d = await rpc({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } } });
+  ok(d.result?.serverInfo?.name === 'md', 'MCP heißt „md“');
+  d = await rpc({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
+  const names = d.result.tools.map(t => t.name);
+  ok(['create_doc', 'get_doc', 'edit_doc', 'create_plan', 'create_pack', 'create_form', 'get_form_responses'].every(n => names.includes(n)), 'MCP: ein Server für alle Arten');
+  ok(d.result.tools.find(t => t.name === 'get_doc').annotations.readOnlyHint === true && 'id' in d.result.tools.find(t => t.name === 'create_pack').inputSchema.properties, 'MCP: Hinweise und id beim Anlegen');
+  const mid = `${id}-mcp`;
+  d = await call('create_doc', { id: mid, markdown: '# MCP-Test\n\nEins\n\nZwei\n' }, API);
+  const mc = d.result.structuredContent;
+  ok(!d.result.isError && mc.id === mid && mc.kind === 'md' && mc.editUrl.endsWith(`/${mid}#edit=${mc.editKey}`), 'MCP create_doc (mit API-Schlüssel und eigener Adresse)');
+  d = await call('create_doc', { id: `${mid}-x`, markdown: 'x' });
+  ok(d.result.isError, 'MCP create_doc: eigene Adresse ohne Schlüssel → Fehler');
+  d = await call('get_doc', { doc: `${BASE}/${mid}.md` });
+  ok(!d.result.isError && d.result.structuredContent.title === 'MCP-Test' && d.result.structuredContent.markdown.includes('Zwei'), 'MCP get_doc mit .md-Link');
+  d = await call('edit_doc', { doc: mid, edits: [{ append: 'x' }] });
+  ok(d.result.isError, 'MCP edit_doc ohne Schlüssel → Fehler');
+  d = await call('edit_doc', { doc: mc.editUrl, edits: [{ find: 'Eins', replace: 'Eins!' }, { find: 'gibtsnicht', replace: 'x' }] });
+  ok(d.result.isError && !(await (await fetch(`${BASE}/${mid}.md`)).text()).includes('Eins!'), 'MCP edit_doc ganz oder gar nicht');
+  d = await call('edit_doc', { doc: mid, edit_key: mc.editKey, edits: [{ find: 'Eins', replace: 'Eins!' }, { append: 'Drei' }] });
+  ok(!d.result.isError && (await (await fetch(`${BASE}/${mid}.md`)).text()) === '# MCP-Test\n\nEins!\n\nZwei\n\nDrei', 'MCP edit_doc: ersetzen und anhängen');
+  d = await call('edit_doc', { doc: mc.editUrl, edits: [{ find: '\n\n', replace: ' ' }] });
+  ok(d.result.isError && /more than once/.test(d.result.content[0].text), 'MCP edit_doc: mehrdeutige Stelle → Fehler');
+  d = await call('edit_doc', { doc: mc.editUrl, markdown: '# Neu', edits: [] });
+  ok(d.result.isError, 'MCP edit_doc: entweder markdown oder edits');
+  d = await call('edit_doc', { doc: mc.editUrl, markdown: '# Neu' });
+  ok(!d.result.isError && (await (await fetch(`${BASE}/${mid}.md`)).text()) === '# Neu', 'MCP edit_doc: ganzen Text ersetzen');
+  await fetch(`${BASE}/api/docs/${mid}`, { method: 'DELETE', headers: API });
 }
 
 console.log(failed ? `\n${failed} fehlgeschlagen` : '\nAlles grün');

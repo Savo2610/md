@@ -404,6 +404,11 @@ dialog.dlg-menu::backdrop { background: transparent; }
   font-family: var(--mono); font-size: 22px; letter-spacing: .18em; text-align: center;
 }
 .codeform input.code:focus { outline: 2px solid var(--caret); outline-offset: -1px; border-color: transparent; }
+/* /code: nur das Feld, etwas über der Mitte */
+.code-page { max-width: 22rem; margin: 0 auto; padding: calc(var(--bar) + env(safe-area-inset-top) + 18vh) var(--gutter) 80px; }
+.code-page h1 { font-size: 22px; margin: 0; }
+.code-page .codeform .row { margin-top: 16px; }
+.code-page .codeform input.code { flex: 1; }
 button.primary {
   appearance: none; border: 1px solid var(--fg); background: var(--fg); color: var(--bg); cursor: pointer;
   padding: 0 16px; border-radius: 4px; font-size: 14px;
@@ -1280,17 +1285,19 @@ body.pk-paged #bar { border-bottom: 0; }
 .umzug-foot { margin-top: 22px; }
 @media (max-width: 600px) { .umzug { padding-top: calc(var(--bar) + 24px); } }
 
-/* Übersicht: drei Arten neu anlegen, nach Art filtern */
-.home-new-row { display: flex; gap: 8px; margin-bottom: 18px; }
-.home-new-row .home-new { flex: 1 1 auto; min-width: 0; margin-bottom: 0; padding: 13px 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-/* Packlisten und Memos: eigene Apps, oben in der Leiste nur der Weg dorthin */
-.home-new-row .home-new { flex: 1 1 0; }
+/* Übersicht: alle Arten neu anlegen. Oben Dokument und Board (die stehen in
+   der Liste darunter), darunter die drei mit eigener App. */
+.home-new-row { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; margin-bottom: 18px; }
+.home-new-row .home-new { grid-column: span 2; min-width: 0; margin-bottom: 0; padding: 11px 14px; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.home-new-row .home-new.main { grid-column: span 3; padding: 13px 14px; font-size: 16px; }
 .home-apps { display: flex; align-items: center; margin-right: 6px; }
 .home-app { padding: 6px 8px; font-size: 14px; color: var(--muted); text-decoration: none; white-space: nowrap; border-radius: 4px; }
 .home-app:hover, .home-app:active { color: var(--fg); background: var(--soft); }
+/* Schmal passen die Links nicht neben „md“ und das Konto; dort reichen die Neu-Knöpfe und das md-Menü. */
+@media (max-width: 480px) { .home-apps { display: none; } }
 @media (max-width: 420px) {
   .home-new-row { gap: 6px; }
-  .home-new-row .home-new { padding: 12px 8px; font-size: 14px; }
+  .home-new-row .home-new, .home-new-row .home-new.main { padding: 12px 8px; font-size: 14px; }
   .home-new-row .home-new::before { margin-right: 4px; }
   .home-apps { margin-right: 2px; }
 }

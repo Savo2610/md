@@ -5,6 +5,9 @@
 //    hier steht nur, was man zum Aufräumen braucht.
 //  - Schutz der 2FA-Freischaltung: Fehlversuche pro IP und insgesamt, und
 //    bereits benutzte Codes (jeder Code gilt nur einmal).
+//  - Codes zum Freischalten aus „Teilen“: welcher Code gerade zu welchem
+//    Dokument gehört (eindeutig, damit man ihn überall eingeben kann), mit
+//    eigener Bremse für Fehlversuche.
 //  - Memos, die der Admin per API vorbereitet hat (Umzug aus einer anderen
 //    App). Sie wandern beim nächsten Öffnen von /memos ins Admin-Konto.
 //  - Tageskontingent für Dokumente, die Agenten ohne API-Schlüssel anlegen.
@@ -12,6 +15,7 @@
 //    beim nächsten Abgleich (/api/me) in die Dokumentliste des Admin-Kontos.
 
 import { DurableObject } from 'cloudflare:workers';
+import { randomDigits } from './crypto';
 import type { Env } from './env';
 
 export interface DocSummary {
@@ -34,8 +38,13 @@ export interface InboxDoc { id: string; title: string; editKey: string; ownerKey
 const HOUR = 3600_000;
 const MAX_FAILS_PER_IP = 5;
 const MAX_FAILS_TOTAL = 30;
+/** Codes aus „Teilen“: großzügiger als die 2FA (Tippfehler), aber gedeckelt. */
+const MAX_CODE_FAILS_PER_IP = 10;
+const MAX_CODE_FAILS_TOTAL = 100;
 /** Anlegen ohne API-Schlüssel: pro IP und insgesamt in 24 Stunden. */
 export const AGENT_PER_IP = 20;
+/** Höchstlänge für Dokumente von Agenten ohne API-Schlüssel. */
+export const MAX_AGENT_CHARS = 200_000;
 const AGENT_TOTAL = 300;
 
 export class Registry extends DurableObject<Env> {
@@ -55,6 +64,9 @@ export class Registry extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS memo_import (id TEXT PRIMARY KEY, text TEXT NOT NULL, created INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS agent_creates (ip TEXT, at INTEGER);
       CREATE TABLE IF NOT EXISTS inbox (id TEXT PRIMARY KEY, title TEXT, edit_key TEXT, owner_key TEXT, at INTEGER);
+      CREATE TABLE IF NOT EXISTS share_codes (code TEXT PRIMARY KEY, doc TEXT NOT NULL, expires INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS share_codes_doc ON share_codes(doc);
+      CREATE TABLE IF NOT EXISTS code_fails (ip TEXT, at INTEGER);
     `);
     // Spalte kam später dazu (Papierkorb).
     try { this.sql.exec('ALTER TABLE docs ADD COLUMN trashed INTEGER NOT NULL DEFAULT 0'); } catch { /* gibt es schon */ }
@@ -116,6 +128,47 @@ export class Registry extends DurableObject<Env> {
     if (hit.length) return false;
     this.sql.exec('INSERT INTO used_codes (counter, expires) VALUES (?, ?)', counter, Date.now() + 3 * 60_000);
     return true;
+  }
+
+  // ── Codes aus „Teilen“ ────────────────────────────────────────────────────
+
+  /**
+   * Code fürs Dokument: der noch gültige (verlängert) oder ein neuer, den
+   * gerade kein anderes Dokument hat. So bekommen alle, die gleichzeitig
+   * teilen, denselben, und jeder Code führt zu genau einem Dokument.
+   */
+  shareCode(doc: string, validFor: number): { code: string; expires: number } {
+    const now = Date.now();
+    this.sql.exec('DELETE FROM share_codes WHERE expires < ?', now);
+    const expires = now + validFor;
+    const own = this.sql.exec('SELECT code FROM share_codes WHERE doc = ?', doc).toArray()[0];
+    if (own) {
+      this.sql.exec('UPDATE share_codes SET expires = ? WHERE code = ?', expires, own.code);
+      return { code: own.code as string, expires };
+    }
+    let code = randomDigits(6);
+    while (this.sql.exec('SELECT 1 FROM share_codes WHERE code = ?', code).toArray().length) code = randomDigits(6);
+    this.sql.exec('INSERT INTO share_codes (code, doc, expires) VALUES (?, ?, ?)', code, doc, expires);
+    return { code, expires };
+  }
+
+  /** Dokument zu einem gültigen Code, sonst null. */
+  lookupShareCode(code: string): string | null {
+    if (!/^\d{6}$/.test(code)) return null;
+    const row = this.sql.exec('SELECT doc FROM share_codes WHERE code = ? AND expires > ?', code, Date.now()).toArray()[0];
+    return row ? (row.doc as string) : null;
+  }
+
+  /** Darf diese IP gerade einen Code aus „Teilen“ probieren? */
+  codeAllowed(ip: string): boolean {
+    this.sql.exec('DELETE FROM code_fails WHERE at < ?', Date.now() - HOUR);
+    const mine = this.sql.exec('SELECT COUNT(*) AS n FROM code_fails WHERE ip = ?', ip).one().n as number;
+    const all = this.sql.exec('SELECT COUNT(*) AS n FROM code_fails').one().n as number;
+    return mine < MAX_CODE_FAILS_PER_IP && all < MAX_CODE_FAILS_TOTAL;
+  }
+
+  recordCodeFail(ip: string) {
+    this.sql.exec('INSERT INTO code_fails (ip, at) VALUES (?, ?)', ip, Date.now());
   }
 
   // ── Agenten ohne API-Schlüssel ────────────────────────────────────────────

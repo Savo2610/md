@@ -26,7 +26,8 @@
 //   /form                Formulare: eigene Formulare und „Neues Formular“
 //   /form/<id>           Formular (eigener Bereich wie /plan); /<id> leitet hierher weiter
 //   /form/new            neues Formular mit zufälliger ID
-//   /mcp                 MCP-Server für Agenten (Dienstpläne, Packlisten, Formulare, plans.ts)
+//   /code                Code aus „Teilen“ eingeben: öffnet das Dokument dazu
+//   /mcp                 MCP-Server für Agenten, einer für alles (mcp.ts)
 //   /i/<id>/<datei>      Bilder aus R2
 //   /m/<datei>           Memo-Anhang, nur fürs eigene Konto
 //   /datenschutz         Datenschutzerklärung
@@ -42,12 +43,13 @@
 //   POST   /api/docs/<id>/create     Browser legt Dokument an (Turnstile; { kind: 'board' | 'pack' })
 //   POST   /api/docs/<id>/images     Bild hochladen (X-Edit-Key)
 //   POST   /api/docs/<id>/code       6-stelliger Code zum Freischalten für andere (X-Edit-Key),
-//                                    15 Minuten gültig, jeder Abruf verlängert
+//                                    15 Minuten gültig, jeder Abruf verlängert, gilt überall
 //   POST   /api/docs/<id>/pin        behalten ja/nein (Admin)
 //   POST   /api/docs/<id>/rename     neue Adresse (X-Edit-Key); die alte leitet weiter
 //   GET    /api/docs/<id>/title?url= Titel bzw. Bild für eingefügte Links (X-Edit-Key)
 //   GET    /api/docs/<id>/ws         WebSocket fürs gemeinsame Bearbeiten
 //   GET    /api/fx                   Wechselkurse fürs Rechnen im Text (EZB, pro 1 EUR)
+//   POST   /api/open                 Code aus „Teilen“ → { id, kind, url, editKey } (eigene Bremse)
 //   POST   /api/unlock               2FA-Code oder Code des Dokuments → Bearbeitungsschlüssel,
 //                                    oder (ohne Dokument) Admin-Token für /admin
 //   GET    /api/admin/docs           Übersicht (Admin)
@@ -82,7 +84,7 @@
 // → neues Board, pack.veerka.mp → Packliste, plan.veerka.mp → Dienstpläne,
 // forms.veerka.mp → Formulare (forms.veerka.mp/new legt eins an),
 // feedback.veerka.mp → Skikurs-Feedback (früher GitHub Pages)
-// (dort antworten /mcp und /api/plans direkt).
+// (dort antworten /mcp, /api/plans bzw. /api/forms direkt).
 
 import { render } from '../shared/render';
 import { tagsOf } from '../shared/tags';
@@ -97,8 +99,9 @@ import { ratesFor } from './fx';
 import { decodeURIComponentSafe, fail, moved, notFound, redirect, text } from './http';
 import { memoFile, memosPage } from './memos';
 import { accountBoot, MD_APP, page, PACK_APP, PLAN_APP, privacyPage, rawMarkdown } from './pages';
-import { mcp, PLAN_HOST, userPid } from './plans';
-import { FORM_HOST } from './forms';
+import { userPid } from './plans';
+import { mcp } from './mcp';
+import { CANONICAL, FORM_HOST, PLAN_HOST } from './links';
 
 export { Doc } from './doc';
 export { Registry } from './registry';
@@ -140,7 +143,7 @@ export default {
       // Trainings-Crawler sperrt Cloudflare (verwaltete robots.txt davor).
       return text('# Dokumente sind per noindex von Suchmaschinen ausgenommen.\n# KI-Agenten: https://md.veerka.mp/llms.txt\n', 200, { 'cache-control': 'public, max-age=86400' });
     }
-    if (path === '/llms.txt') return agentGuide(url.hostname === PLAN_HOST || url.hostname === FORM_HOST ? 'https://md.veerka.mp' : url.origin);
+    if (path === '/llms.txt') return agentGuide(url.hostname === PLAN_HOST || url.hostname === FORM_HOST ? CANONICAL : url.origin);
     if (path === '/mcp') {
       try {
         return await mcp(req, env);
@@ -180,6 +183,7 @@ export default {
       case '/plan/new': return redirect(`/plan/${randomId()}`);
       case '/form': return page(req, 'Formulare', APP, { page: 'formstart', ...accountBoot(await currentUser(req, env), env) });
       case '/form/new': return redirect(`/form/${randomId()}`);
+      case '/code': return page(req, 'Code eingeben', APP, { page: 'code', ...accountBoot(await currentUser(req, env), env) });
       case '/datenschutz': return privacyPage(req);
     }
 

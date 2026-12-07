@@ -36,10 +36,10 @@ export function start() {
   const main = el('div', { class: 'home' });
   app.append(main);
 
-  // Neu anlegen: Dokument und Board.
-  const create = el('div', { class: 'home-new-row' });
-  for (const [label, href] of [['Dokument', '/'], ['Board', '/#board']]) {
-    const a = el('a', { href, class: 'home-new' }, label);
+  // Neu anlegen: jede Art. Dokument und Board groß, sie stehen in der Liste darunter.
+  const create = el('nav', { class: 'home-new-row', 'aria-label': 'Neu' });
+  for (const [label, href, main] of [['Dokument', '/', true], ['Board', '/#board', true], ['Packliste', '/pack/new'], ['Dienstplan', '/plan/new'], ['Formular', '/form/new']] as [string, string, boolean?][]) {
+    const a = el('a', { href, class: main ? 'home-new main' : 'home-new' }, label);
     a.addEventListener('click', e => {
       if (!navigator.onLine) {
         e.preventDefault();

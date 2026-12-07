@@ -20,7 +20,7 @@ import { openAsNew, takePending, dropZone, fileToMarkdown } from './importer';
 import { toolMenu, NEW } from './nav';
 
 export interface Boot {
-  page: 'doc' | 'admin' | 'home' | 'memos' | 'packstart' | 'umzug' | 'planstart' | 'formstart';
+  page: 'doc' | 'admin' | 'home' | 'memos' | 'packstart' | 'umzug' | 'planstart' | 'formstart' | 'code';
   build?: string;
   id?: string;
   kind?: 'board' | 'pack' | 'plan' | 'form';
@@ -641,19 +641,9 @@ function startDoc(boot: Boot, host?: HTMLElement): DocSession {
       return input.value;
     };
 
-    // Code zum Freischalten: klappt erst auf, wenn man im Hinweis auf „Code“ tippt.
-    let code: HTMLElement | null = null;
-    const codeToggle = el('button', { type: 'button', class: 'hint-link', 'aria-expanded': 'false' }, 'Code');
-    codeToggle.addEventListener('click', () => {
-      if (!code) return;
-      code.hidden = !code.hidden;
-      codeToggle.setAttribute('aria-expanded', String(!code.hidden));
-      const btn = code.querySelector<HTMLButtonElement>('button');
-      if (!code.hidden && !code.querySelector<HTMLInputElement>('input')!.value) btn?.click();
-    });
     const what = isPlan ? 'den Plan' : isPack ? 'die Packliste' : isBoard ? 'das Board' : isForm ? 'das Formular und die Antworten' : 'das Dokument';
     const rows: [string, string, string | Node][] = [['Zum Lesen', base, isPlan ? 'Eintragen und abstimmen, ohne Anmeldung.' : isForm ? 'Ausfüllen ohne Anmeldung. Die Antworten sieht nur, wer bearbeiten darf.' : 'Öffnet die Ansicht. Bearbeiten ist damit nicht möglich.']];
-    if (editKey || canEdit()) rows.push(['Zum Bearbeiten', editKey ? editHref() : '', el('span', {}, 'Wer diesen Link oder den ', codeToggle, ` hat, kann ${what} ändern.`)]);
+    if (editKey || canEdit()) rows.push(['Zum Bearbeiten', editKey ? editHref() : '', `Wer diesen Link hat, kann ${what} ändern.`]);
     /** Beschriftung: beim Dienstplan heißen die Links nach dem, was man damit tut. */
     const shown = (l: string) => (isPlan ? ({ 'Zum Lesen': 'Zum Eintragen', 'Zum Bearbeiten': 'Zum Planen' } as Record<string, string>)[l] ?? l : isForm && l === 'Zum Lesen' ? 'Zum Ausfüllen' : l);
     // /<id>.md auch bei Packlisten und Plänen (unter /pack/ bzw. /plan/ gibt es kein .md).
@@ -705,20 +695,17 @@ function startDoc(boot: Boot, host?: HTMLElement): DocSession {
       }
       line.append(copy);
       body.append(row);
-      if (label === 'Zum Bearbeiten') {
-        code = codeRow(() => pendingHint?.remove());
-        code.hidden = true;
-        body.append(code);
-      }
+      if (label === 'Zum Bearbeiten') body.append(codeRow(() => pendingHint?.remove()));
     });
     if (!exists) body.append(pendingHint = el('p', { class: 'hint' }, isBoard ? 'Das Board wird angelegt, sobald du etwas daraufsetzt oder den Bearbeiten-Link holst.' : isPack ? 'Die Packliste wird angelegt, sobald du etwas einträgst oder den Bearbeiten-Link holst.' : isPlan ? 'Der Plan wird angelegt, sobald du etwas einträgst oder den Planungs-Link holst.' : isForm ? 'Das Formular wird angelegt, sobald du etwas einträgst oder den Bearbeiten-Link holst.' : 'Das Dokument wird angelegt, sobald du etwas schreibst oder den Bearbeiten-Link holst.'));
     dialog('Teilen', body);
   }
 
-  /** 6-stelliger Code zum Freischalten (⋯ → Mit Code freischalten), statt den Link zu schicken. */
+  /** 6-stelliger Code statt Link: auf md…/code eingegeben, öffnet er das Dokument mit Bearbeitungsrecht. */
   function codeRow(created: () => void): HTMLElement {
     const input = el('input', { type: 'text', readonly: '', class: 'share-code', placeholder: '––––––', 'aria-label': 'Code zum Bearbeiten' }) as HTMLInputElement;
-    const hint = el('p', { class: 'hint' }, 'Eingeben unter ⋯ → Mit Code freischalten. Gilt 15 Minuten.');
+    const where = `${location.host}/code`;
+    const hint = el('p', { class: 'hint' }, `Eingeben auf ${where}. Gilt 15 Minuten.`);
     const fetchCode = async (): Promise<string> => {
       if (!editKey && !(await create())) throw new Error('nicht angelegt');
       const res = await fetch(`/api/docs/${encodeURIComponent(id)}/code`, { method: 'POST', headers: { 'x-edit-key': editKey || '', ...adminHeaders() } });
@@ -726,7 +713,7 @@ function startDoc(boot: Boot, host?: HTMLElement): DocSession {
       if (!res.ok || !data.code) throw new Error(data.error || 'Kein Code.');
       input.value = data.code;
       const until = new Date(data.expires).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
-      hint.textContent = `Gilt bis ${until} Uhr. Eingeben unter ⋯ → Mit Code freischalten.`;
+      hint.textContent = `Eingeben auf ${where}. Gilt bis ${until} Uhr.`;
       created();
       return data.code;
     };
@@ -846,7 +833,7 @@ function startDoc(boot: Boot, host?: HTMLElement): DocSession {
       const r = await unlock('', id);
       if (r.ok) unlocked(r.editKey); else toast(r.error);
     }]);
-    else if (exists && !editKey) items.push(['Mit Code freischalten', () => unlockDialog(id, unlocked)]);
+    else if (exists && !editKey) items.push(['Code eingeben', () => unlockDialog(id, unlocked)]);
     if (exists && (ownerKey(id) || isAdmin())) items.push(['Löschen', trashDoc, 'danger']);
     menu('right', items);
   }
@@ -1141,6 +1128,8 @@ if (boot.page === 'admin') {
   import('./admin').then(m => m.start());
 } else if (boot.page === 'home') {
   import('./home').then(m => m.start());
+} else if (boot.page === 'code') {
+  import('./code').then(m => m.start());
 } else if (boot.page === 'memos') {
   import('./memos').then(m => m.start(boot));
 } else if (boot.page === 'packstart') {
