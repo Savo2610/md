@@ -624,5 +624,30 @@ if (!LIVE && vars.DEV_LOGIN === '1') {
   await fetch(`${BASE}/api/docs/${planId}`, { method: 'DELETE', headers: API });
 }
 
+// ── Packlisten für Agenten ──────────────────────────────────────────────────
+{
+  const packId = `${id}-pack`;
+  r = await fetch(`${BASE}/api/packs`, { method: 'POST', headers: { ...API, 'content-type': 'application/json' }, body: JSON.stringify({
+    id: packId, title: 'Camping', items: ['Schlafsack', '3x Gaskartusche', { name: 'Zelt', qty: 2, mode: 'shared' }],
+  }) });
+  d = await j(r);
+  const packKey = d.editKey;
+  ok(r.status === 201 && d.editUrl.endsWith(`/pack/${packId}#edit=${packKey}`), 'POST /api/packs legt Packliste an');
+  d = await j(await fetch(`${BASE}/api/packs/${packId}`));
+  const zelt = d.items?.find(i => i.name === 'Zelt'), gas = d.items?.find(i => i.name === 'Gaskartusche');
+  ok(d.title.endsWith('Camping') && zelt?.mode === 'shared' && zelt.qty === 2 && gas?.qty === 3 && gas.category === 'ausruestung', 'GET /api/packs/<id>: Menge, Modus, Kategorie');
+  r = await fetch(`${BASE}/api/packs/${packId}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ops: [] }) });
+  ok(r.status === 401, 'PATCH Packliste ohne Schlüssel → 401');
+  r = await fetch(`${BASE}/api/packs/${packId}`, { method: 'PATCH', headers: { 'x-edit-key': packKey, 'content-type': 'application/json' }, body: JSON.stringify({ ops: [{ op: 'add_item', name: 'Grill', mode: 'shared' }, { op: 'remove_item', id: 'gibtsnicht' }] }) });
+  ok(r.status === 400 && !(await j(await fetch(`${BASE}/api/packs/${packId}`))).items.some(i => i.name === 'Grill'), 'PATCH Packliste ganz oder gar nicht');
+  r = await fetch(`${BASE}/api/packs/${packId}`, { method: 'PATCH', headers: { 'x-edit-key': packKey, 'content-type': 'application/json' }, body: JSON.stringify({ ops: [{ op: 'add_item', name: 'Grill' }, { op: 'update_item', id: zelt.id, qty: 1 }, { op: 'remove_item', id: gas.id }] }) });
+  d = await j(await fetch(`${BASE}/api/packs/${packId}`));
+  ok(r.ok && d.items.some(i => i.name === 'Grill') && d.items.find(i => i.id === zelt.id).qty === 1 && !d.items.some(i => i.id === gas.id), 'PATCH Packliste: hinzufügen, ändern, entfernen');
+  const rpc = body => fetch(`${BASE}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: JSON.stringify(body) }).then(x => x.json());
+  d = await rpc({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'edit_pack', arguments: { pack: `${BASE}/pack/${packId}#edit=${packKey}`, ops: [{ op: 'set_title', title: '🏕️ Zelten' }] } } });
+  ok(!d.result.isError && (await j(await fetch(`${BASE}/api/packs/${packId}`))).title === '🏕️ Zelten', 'MCP edit_pack mit Bearbeiten-Link');
+  await fetch(`${BASE}/api/docs/${packId}`, { method: 'DELETE', headers: API });
+}
+
 console.log(failed ? `\n${failed} fehlgeschlagen` : '\nAlles grün');
 process.exit(failed ? 1 : 0);

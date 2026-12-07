@@ -15,7 +15,8 @@ import { fxRates } from './fx';
 import { linkPreview } from './link-preview';
 import { deleteAllMemoFiles, memosApi, queueAdminMemos } from './memos';
 import { accountBoot } from './pages';
-import { plansApi } from './plans';
+import { planOrigin, plansApi } from './plans';
+import { packsApi } from './packs';
 
 const ADMIN_TTL = 12 * 3600;
 const MAX_IMAGE = 6 * 1024 * 1024;
@@ -46,6 +47,7 @@ export async function api(req: Request, env: Env, url: URL, ctx: ExecutionContex
   }
   if (parts[0] === 'docs') return docs(req, env, url, parts.slice(1));
   if (parts[0] === 'plans') return plansApi(req, env, parts.slice(1));
+  if (parts[0] === 'packs') return packsApi(req, env, parts.slice(1), planOrigin(req));
   return fail(404, 'Unbekannt.');
 }
 

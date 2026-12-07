@@ -417,3 +417,105 @@ export function guessEmoji(text: string): string {
   for (const [re, e] of EMOJI_RULES) if (re.test(n)) return e;
   return '🧳';
 }
+
+// ── Für Agenten: anlegen, lesen, ändern ─────────────────────────────────────
+// Modus heißt in der API englisch: personal (jeder packt seins) bzw. shared
+// (die Gruppe braucht `qty` Stück). Kategorie wird erraten, wenn sie fehlt.
+
+export interface PackItemSpec { name?: unknown; qty?: unknown; mode?: unknown; category?: unknown }
+export interface PackSpec { title?: unknown; items?: unknown }
+export type PackOp = { op: string; [k: string]: unknown };
+
+const apiMode = (m: PackMode) => (m === 'gemeinsam' ? 'shared' : 'personal');
+const readMode = (v: unknown): PackMode | null => (v === 'shared' || v === 'gemeinsam' ? 'gemeinsam' : v === 'personal' || v === 'persoenlich' ? 'persoenlich' : null);
+const cleanQty = (v: unknown) => Math.max(1, Math.min(MAX_QTY, Math.round(Number(v)) || 1));
+const packRid = () => Math.random().toString(36).slice(2, 10);
+let packAt = 0;
+
+function setPackTitle(doc: Y.Doc, title: unknown) {
+  const t = String(title ?? '').replace(/\s+/g, ' ').trim().slice(0, 120);
+  const { emoji, text } = splitTitle(t);
+  doc.getMap('meta').set('title', joinTitle(emoji || (text ? guessEmoji(text) : ''), text).slice(0, 120));
+}
+
+/** Artikel anfügen; steht er schon drauf, nur die Menge übernehmen. Gibt die ID zurück. */
+function addPackItem(doc: Y.Doc, spec: PackItemSpec | string): string {
+  const s = typeof spec === 'string' ? parseQuantity(spec) : null;
+  const o: PackItemSpec = typeof spec === 'string' ? { name: s!.name, qty: s!.qty } : spec || {};
+  const name = String(o.name ?? '').replace(/\s+/g, ' ').trim().slice(0, 120);
+  if (!name) throw new Error('An item needs a "name".');
+  const items = doc.getMap<Y.Map<unknown>>('items');
+  const existing = packItems(doc).find(i => normalize(i.name) === normalize(name));
+  if (existing) {
+    if (o.qty !== undefined) items.get(existing.id)?.set('qty', cleanQty(o.qty));
+    return existing.id;
+  }
+  if (items.size >= MAX_PACK_ITEMS) throw new Error('The list is full.');
+  const cat = typeof o.category === 'string' && CATEGORY_IDS.has(o.category) ? o.category : guessCategory(name);
+  const m = new Y.Map<unknown>();
+  m.set('name', name);
+  m.set('qty', cleanQty(o.qty));
+  m.set('mode', readMode(o.mode) || guessMode(name, cat));
+  m.set('cat', cat);
+  m.set('at', (packAt = Math.max(Date.now(), packAt + 1)));
+  const id = packRid();
+  items.set(id, m);
+  return id;
+}
+
+export function buildPack(spec: PackSpec): Y.Doc {
+  const doc = new Y.Doc();
+  doc.transact(() => {
+    setPackTitle(doc, spec.title);
+    for (const it of (Array.isArray(spec.items) ? spec.items : []).slice(0, MAX_PACK_ITEMS)) addPackItem(doc, it as PackItemSpec | string);
+  });
+  return doc;
+}
+
+/** Für Agenten und die API: Artikel mit IDs, Kategorie und wie viel schon eingepackt ist. */
+export function packJson(doc: Y.Doc) {
+  const claims = claimsByItem(doc);
+  return {
+    title: String(doc.getMap('meta').get('title') || ''),
+    items: packItems(doc).map(i => ({
+      id: i.id, name: i.name, qty: i.qty, mode: apiMode(i.mode), category: i.cat,
+      packed: [...(claims.get(i.id)?.values() || [])].reduce((a, n) => a + n, 0),
+    })),
+    categories: CATEGORIES.map(c => c.id),
+  };
+}
+
+export function applyPackOps(doc: Y.Doc, ops: PackOp[]): unknown[] {
+  if (!Array.isArray(ops)) throw new Error('"ops" must be an array.');
+  if (ops.length > 500) throw new Error('At most 500 operations per call.');
+  const items = doc.getMap<Y.Map<unknown>>('items');
+  const item = (o: PackOp) => {
+    const m = typeof o.id === 'string' ? items.get(o.id) : undefined;
+    if (!(m instanceof Y.Map)) throw new Error(`"${o.op}": item not found.`);
+    return m;
+  };
+  return ops.map((o, i) => {
+    if (!o || typeof o !== 'object') throw new Error(`Operation ${i} is not an object.`);
+    switch (o.op) {
+      case 'set_title': setPackTitle(doc, o.title); return { ok: true };
+      case 'add_item': return { id: addPackItem(doc, o as PackItemSpec) };
+      case 'update_item': {
+        const m = item(o);
+        if (o.name !== undefined) { const n = String(o.name).replace(/\s+/g, ' ').trim().slice(0, 120); if (n) m.set('name', n); }
+        if (o.qty !== undefined) m.set('qty', cleanQty(o.qty));
+        const mode = readMode(o.mode);
+        if (mode) m.set('mode', mode);
+        if (typeof o.category === 'string' && CATEGORY_IDS.has(o.category)) m.set('cat', o.category);
+        return { ok: true };
+      }
+      case 'remove_item': {
+        item(o);
+        items.delete(o.id as string);
+        const claims = doc.getMap('claims');
+        for (const k of [...claims.keys()]) if (k.startsWith(`${o.id}|`)) claims.delete(k);
+        return { ok: true };
+      }
+      default: throw new Error(`Unknown op "${String(o.op)}". Use set_title, add_item, update_item, remove_item.`);
+    }
+  });
+}

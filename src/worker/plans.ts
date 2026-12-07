@@ -21,6 +21,7 @@ import { docStub, registry, type Env } from './env';
 import { AGENT_PER_IP } from './registry';
 import { INBOX, INBOX_NAME } from './agents';
 import { fail, ip, json, readJson } from './http';
+import { callPackTool, PACK_TOOLS } from './packs';
 
 /** Eigene Adresse für Dienstpläne (leitet nach md.veerka.mp/plan weiter, nur /mcp antwortet direkt). */
 export const PLAN_HOST = 'plan.veerka.mp';
@@ -210,7 +211,7 @@ const TOOLS = [
   },
 ];
 
-const INSTRUCTIONS = `Shift plans (Dienstpläne) on md.veerka.mp: create a plan with shifts and polls, share its link, people sign up without an account. Always give your user the editUrl from create_plan; with it they can change everything afterwards in the browser. Ask before using send_to_julian.`;
+const INSTRUCTIONS = `md.veerka.mp for groups: shift plans (Dienstpläne: shifts and polls, people sign up without an account) and packing lists (Packlisten: who brings what). Always give your user the editUrl from create_plan or create_pack; with it they can change everything afterwards in the browser. Ask before using send_to_julian.`;
 
 interface RpcRequest { jsonrpc?: string; id?: string | number | null; method?: string; params?: Record<string, unknown> }
 
@@ -238,12 +239,12 @@ async function handleRpc(req: Request, env: Env, m: RpcRequest): Promise<object 
       return ok({
         protocolVersion: known.includes(wanted) ? wanted : known[1],
         capabilities: { tools: { listChanged: false } },
-        serverInfo: { name: 'md-dienstplan', title: 'Dienstplan (md.veerka.mp)', version: '1.0.0' },
+        serverInfo: { name: 'md-dienstplan', title: 'Dienstpläne und Packlisten (md.veerka.mp)', version: '1.1.0' },
         instructions: INSTRUCTIONS,
       });
     }
     case 'ping': return ok({});
-    case 'tools/list': return ok({ tools: TOOLS });
+    case 'tools/list': return ok({ tools: [...TOOLS, ...PACK_TOOLS] });
     case 'tools/call': {
       const name = String(m.params?.name || '');
       const args = (m.params?.arguments || {}) as Record<string, unknown>;
@@ -268,6 +269,7 @@ function parsePlanRef(raw: unknown): { id: string | null; key: string | null } {
 
 async function callTool(req: Request, env: Env, name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {
   const origin = planOrigin(req);
+  if (PACK_TOOLS.some(t => t.name === name)) return callPackTool(req, env, origin, name, args);
   if (name === 'create_plan') {
     const r = await createPlan(req, env, { ...(args as PlanSpec), to: args.send_to_julian === true ? INBOX : undefined }, origin);
     if ('error' in r) throw new Error(r.error);
