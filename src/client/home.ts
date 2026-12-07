@@ -26,7 +26,7 @@ export function start() {
   // Packlisten und Memos: eigene Apps, oben nur der Weg dorthin (neue legt man
   // selten an, und dann dort).
   const apps = el('nav', { class: 'home-apps', 'aria-label': 'Weitere Apps' });
-  for (const [label, href] of [['Packlisten', '/pack'], ['Dienstpläne', '/plan'], ['Memos', '/memos']]) apps.append(el('a', { href, class: 'home-app' }, label));
+  for (const [label, href] of [['Packlisten', '/pack'], ['Dienstpläne', '/plan'], ['Formulare', '/form'], ['Memos', '/memos']]) apps.append(el('a', { href, class: 'home-app' }, label));
   const bar = el('header', { id: 'bar' },
     el('div', { class: 'bar-left' }, brand),
     el('div', { class: 'bar-right' }, apps, right),
@@ -104,7 +104,7 @@ export function start() {
   function render() {
     // Abgelaufenes aus dem Papierkorb ist auf dem Server schon weg.
     for (const r of recent.list()) if (r.trashed && !trashDaysLeft(r.trashed)) recent.remove(r.id);
-    const everything = recent.list().filter(r => (r.kind !== 'pack' && r.kind !== 'plan') || r.trashed);
+    const everything = recent.list().filter(r => (r.kind !== 'pack' && r.kind !== 'plan' && r.kind !== 'form') || r.trashed);
     const all = everything.filter(r => !r.trashed);
     const trashed = everything.filter(r => r.trashed);
     const tags = account.user ? account.allTags() : [];

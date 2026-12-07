@@ -5,7 +5,7 @@
 //            pinned, imageBytes, markdown (letzter Stand als Text), title,
 //            flushedSeq, trashed (Zeitpunkt, wenn im Papierkorb),
 //            kind ('board' für Whiteboards, 'pack' für Packlisten, 'plan' für
-//            Dienstpläne, sonst leer: Markdown),
+//            Dienstpläne, 'form' für Formulare, sonst leer: Markdown),
 //            agent ('1': von einem Agenten ohne API-Schlüssel angelegt),
 //            shareCode, shareUntil (6-stelliger Code zum Freischalten, gültig bis)
 //
@@ -19,6 +19,9 @@
 // lässt sich wiederherstellen; danach löscht der Alarm es samt Bildern.
 //   updates  Yjs-Änderungen, eine Zeile pro Nachricht. Werden regelmäßig zu
 //            einer einzigen Zeile zusammengefasst.
+//   responses  Antworten auf Formulare (n laufende Nummer, at, data als JSON).
+//            Absichtlich nicht im Yjs-Dokument: Das bekommt jeder, der das
+//            Formular öffnet, die Antworten nur, wer bearbeiten darf.
 //
 // Solange niemand ein Dokument anlegt, wird nichts gespeichert: Wer nur eine
 // URL aufruft, erzeugt keine Daten. Die Tabellen entstehen erst in create().
@@ -37,6 +40,7 @@ import { titleOf } from '../shared/render';
 import { boardMarkdown, MAX_ITEMS } from '../shared/board';
 import { applyPackOps, packJson, packMarkdown, MAX_PACK_ITEMS, type PackOp } from '../shared/pack';
 import { applyAction, applyOps, MAX_BLOCKS, planJson, planMarkdown, type PlanActionInput, type PlanOp } from '../shared/plan';
+import { checkAnswers, formJson, formMarkdown, formMeta, formQuestions, MAX_QUESTIONS, MAX_RESPONSES, type FormResponse } from '../shared/form';
 import { isRandomId, randomDigits, randomKey, randomToken, timingSafeEqual } from './crypto';
 import { registry, type Env } from './env';
 
@@ -70,8 +74,11 @@ interface Attachment {
 export interface PlanOpResult { ok?: boolean; id?: string; tasks?: { id: string; name: string }[]; options?: { id: string; label: string }[] }
 export interface PlanResult { ok: boolean; id?: string; results?: PlanOpResult[]; error?: string; status?: number }
 
-export type DocKind = 'md' | 'board' | 'pack' | 'plan';
-const KINDS: DocKind[] = ['board', 'pack', 'plan'];
+export type DocKind = 'md' | 'board' | 'pack' | 'plan' | 'form';
+const KINDS: DocKind[] = ['board', 'pack', 'plan', 'form'];
+
+/** Ergebnis beim Absenden eines Formulars. */
+export interface FormSubmitResult { ok: boolean; n?: number; error?: string; errors?: Record<string, string>; status?: number }
 export const docKind = (v: unknown): DocKind => (KINDS.includes(v as DocKind) ? (v as DocKind) : 'md');
 
 export interface DocInfo {
@@ -97,6 +104,8 @@ export interface MoveData {
   kind?: DocKind;
   /** Boards: kompletter Yjs-Stand (Markdown wäre verlustbehaftet). */
   state?: Uint8Array;
+  /** Formulare: alle Antworten. */
+  responses?: FormResponse[];
 }
 
 const bytes = (u: Uint8Array) => u.slice().buffer;
@@ -157,7 +166,7 @@ export class Doc extends DurableObject<Env> {
   /** Text bzw. aus Board oder Packliste erzeugtes Markdown. */
   private current(doc: Y.Doc): string {
     const kind = this.kind();
-    return kind === 'board' ? boardMarkdown(doc) : kind === 'pack' ? packMarkdown(doc) : kind === 'plan' ? planMarkdown(doc) : doc.getText('md').toString();
+    return kind === 'board' ? boardMarkdown(doc) : kind === 'pack' ? packMarkdown(doc) : kind === 'plan' ? planMarkdown(doc) : kind === 'form' ? formMarkdown(doc) : doc.getText('md').toString();
   }
 
   /** Aktueller Text, ohne das Yjs-Dokument zu laden, wenn der Schnappschuss aktuell ist. */
@@ -232,6 +241,10 @@ export class Doc extends DurableObject<Env> {
     if (from?.state) Y.applyUpdate(this.load(), from.state);
     else if (state) Y.applyUpdate(this.load(), state);
     else if (this.kind() === 'md' && (from?.markdown || initial)) this.text().insert(0, (from?.markdown ?? initial).slice(0, MAX_CHARS));
+    if (from?.responses?.length) {
+      this.responsesTable();
+      for (const r of from.responses) this.sql.exec('INSERT INTO responses (id, n, at, data) VALUES (?, ?, ?, ?)', r.id, r.n, r.at, JSON.stringify(r.answers));
+    }
     await this.flush(true);
     await this.scheduleAlarm();
     return editKey;
@@ -406,6 +419,75 @@ export class Doc extends DurableObject<Env> {
     return packJson(this.load());
   }
 
+  // ── Formular ──────────────────────────────────────────────────────────────
+  // Antworten gehen über die API hierher, nicht über den WebSocket (über den
+  // dürfen Antwortende nichts schreiben). Wer das Formular bearbeitet, bekommt
+  // über seinen Socket nur die Meldung „neue Antwort“ und holt sie dann ab.
+
+  private responsesTable() {
+    this.sql.exec('CREATE TABLE IF NOT EXISTS responses (id TEXT PRIMARY KEY, n INTEGER NOT NULL, at INTEGER NOT NULL, data TEXT NOT NULL)');
+  }
+
+  private isForm(): boolean {
+    return this.live() && this.kind() === 'form';
+  }
+
+  /** `answers`: JSON vom Browser bzw. Agenten (RPC-Typen kennen kein unknown). */
+  async formSubmit(answers: string): Promise<FormSubmitResult> {
+    if (!this.isForm()) return { ok: false, error: 'Formular nicht gefunden.', status: 404 };
+    const doc = this.load();
+    if (formMeta(doc).closed) return { ok: false, error: 'Dieses Formular nimmt keine Antworten mehr an.', status: 403 };
+    let raw: Record<string, unknown> = {};
+    try { raw = JSON.parse(answers) ?? {}; } catch { /* leer */ }
+    const r = checkAnswers(formQuestions(doc), raw);
+    if (Object.keys(r.errors).length) return { ok: false, error: 'Bitte die markierten Fragen prüfen.', errors: r.errors, status: 400 };
+    if (!Object.keys(r.answers).length) return { ok: false, error: 'Die Antwort ist leer.', status: 400 };
+    this.responsesTable();
+    const count = this.sql.exec('SELECT COUNT(*) AS c, COALESCE(MAX(n), 0) AS m FROM responses').one();
+    if ((count.c as number) >= MAX_RESPONSES) return { ok: false, error: 'Dieses Formular hat die Höchstzahl an Antworten erreicht.', status: 409 };
+    const n = (count.m as number) + 1;
+    const at = Date.now();
+    this.sql.exec('INSERT INTO responses (id, n, at, data) VALUES (?, ?, ?, ?)', randomToken(9), n, at, JSON.stringify(r.answers));
+    this.set('updated', at);
+    this.notifyEditors({ type: 'responses', count: (count.c as number) + 1 });
+    return { ok: true, n };
+  }
+
+  /** Alle Antworten, neueste zuletzt (nur nach geprüftem Schlüssel aufrufen). */
+  formResponses(): FormResponse[] | null {
+    if (!this.isForm()) return null;
+    this.responsesTable();
+    return this.sql.exec('SELECT id, n, at, data FROM responses ORDER BY n').toArray().map(r => ({
+      id: r.id as string, n: r.n as number, at: r.at as number, answers: JSON.parse(r.data as string),
+    }));
+  }
+
+  /** Eine Antwort löschen bzw. ohne `id` alle (nur nach geprüftem Schlüssel). */
+  formDelete(id: string | null): boolean {
+    if (!this.isForm()) return false;
+    this.responsesTable();
+    if (id) this.sql.exec('DELETE FROM responses WHERE id = ?', id);
+    else this.sql.exec('DELETE FROM responses');
+    const c = this.sql.exec('SELECT COUNT(*) AS c FROM responses').one().c as number;
+    this.notifyEditors({ type: 'responses', count: c });
+    return true;
+  }
+
+  formState(): ReturnType<typeof formJson> & { responses: number } | null {
+    if (!this.isForm()) return null;
+    this.responsesTable();
+    return { ...formJson(this.load()), responses: this.sql.exec('SELECT COUNT(*) AS c FROM responses').one().c as number };
+  }
+
+  private notifyEditors(payload: object) {
+    const msg = notice(payload);
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = ws.deserializeAttachment() as Attachment | null;
+      if (!att?.edit) continue;
+      try { ws.send(msg); } catch { /* Verbindung schon weg */ }
+    }
+  }
+
   // ── Umbenennen ────────────────────────────────────────────────────────────
 
   /** Alles, was das neue Dokument braucht. */
@@ -421,6 +503,7 @@ export class Doc extends DurableObject<Env> {
       imgPrefix: this.imagePrefix(),
       kind: this.kind(),
       ...(this.kind() !== 'md' ? { state: Y.encodeStateAsUpdate(this.load()) } : {}),
+      ...(this.kind() === 'form' ? { responses: this.formResponses() ?? [] } : {}),
     };
   }
 
@@ -447,6 +530,7 @@ export class Doc extends DurableObject<Env> {
       return;
     }
     this.sql.exec('DELETE FROM updates');
+    this.sql.exec('DROP TABLE IF EXISTS responses');
     this.sql.exec("DELETE FROM meta WHERE k NOT IN ('id', 'created', 'accessed')");
     this.set('movedTo', to);
     this.set('accessed', Date.now());
@@ -668,6 +752,7 @@ export class Doc extends DurableObject<Env> {
     if (this.kind() === 'board') return this.load().getMap('items').size > MAX_ITEMS;
     if (this.kind() === 'pack') return this.load().getMap('items').size > MAX_PACK_ITEMS;
     if (this.kind() === 'plan') return this.load().getMap('blocks').size > MAX_BLOCKS;
+    if (this.kind() === 'form') return this.load().getMap('questions').size > MAX_QUESTIONS;
     return this.text().length > MAX_CHARS;
   }
 

@@ -156,6 +156,27 @@ curl -s ${origin}/api/packs -H "Content-Type: application/json" -d '{
 
 The response has \`url\`, \`editUrl\` (reply with this one) and \`editKey\`. Read with \`GET ${origin}/api/packs/<id>\`, change with \`PATCH ${origin}/api/packs/<id>\` (header \`X-Edit-Key\`, \`{"ops": [...]}\` with \`set_title\`, \`add_item\`, \`update_item\`, \`remove_item\`).
 
+## Forms (Formular)
+
+Surveys, sign-up and feedback forms. Everyone with the link answers without an account; only the edit link shows the answers.
+
+MCP: the same server \`${origin}/mcp\` has \`create_form\`, \`get_form\`, \`get_form_responses\`.
+
+\`\`\`bash
+curl -s ${origin}/api/forms -H "Content-Type: application/json" -d '{
+  "title": "Summer party",
+  "info": "Saturday, 4 July, from 6 pm.",
+  "questions": [
+    { "type": "text", "title": "Your name", "required": true },
+    { "type": "choice", "title": "Are you coming?", "options": ["Yes", "No", "Maybe"], "required": true },
+    { "type": "multi", "title": "What do you bring?", "options": ["Salad", "Dessert", "Drinks"], "other": true },
+    { "type": "scale", "title": "How hungry?", "min": 1, "max": 5, "lo": "a little", "hi": "very" }
+  ]
+}'
+\`\`\`
+
+Question types: \`text\`, \`long\`, \`choice\`, \`multi\`, \`select\`, \`scale\` (\`min\` 0 or 1, \`max\` up to 10, \`lo\`/\`hi\` labels), \`rating\` (\`max\` stars), \`grid\` (\`rows\`, \`cols\`), \`date\`, \`time\`, \`number\`, \`email\`, \`section\` (heading, no answer). Optional: \`note\`, \`required\`, \`other\` (choice/multi). The response has \`url\` (to answer), \`editUrl\` (reply with this one) and \`editKey\`. Read the questions with \`GET ${origin}/api/forms/<id>\`, the answers with \`GET ${origin}/api/forms/<id>/responses\` (header \`X-Edit-Key\`).
+
 ## Markdown
 
 GitHub Flavored Markdown (tables, task lists \`- [ ]\`), callouts \`:::info\` / \`:::success\` / \`:::warning\` / \`:::danger\` … \`:::\`, collapsible \`:::spoiler Title\`, math \`$…$\` and \`$$…$$\`, Mermaid (code block with language \`mermaid\`), \`[toc]\`, footnotes, \`==highlight==\`, \`{%youtube ID %}\`. Raw HTML is not rendered. The title is the first heading (or \`title:\` in front matter).
