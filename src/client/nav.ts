@@ -64,11 +64,13 @@ function recentRow(r: Recent): HTMLElement {
 export function toolMenu(here: Tool, current = ''): MenuItem[] {
   const items: MenuItem[] = [];
 
-  if (here === 'md') items.push(NEW.md, ['Mit KI erstellen', () => aiPrompt('md')], ['Datei öffnen …', () => openAsNew()], ['Alle Dokumente', () => go('/home?art=md')]);
+  // Reihenfolge: Neu, Alle, dann Datei öffnen bzw. Mit KI erstellen (legt etwas Neues an;
+  // „Mit KI bearbeiten“ fürs offene Dokument steht im ⋯-Menü).
+  if (here === 'md') items.push(NEW.md, ['Alle Dokumente', () => go('/home?art=md')], ['Datei öffnen …', () => openAsNew()], ['Mit KI erstellen', () => aiPrompt('md')]);
   else if (here === 'board') items.push(NEW.board, ['Alle Boards', () => go('/home?art=board')]);
   else if (here === 'pack') items.push(NEW.pack, ['Mit KI erstellen', () => aiPrompt('pack')]);
-  else if (here === 'plan') items.push(NEW.plan, ['Mit KI erstellen', () => aiPrompt('plan')], ['Alle Dienstpläne', () => go('/plan')]);
-  else if (here === 'form') items.push(NEW.form, ['Alle Formulare', () => go('/form')]);
+  else if (here === 'plan') items.push(NEW.plan, ['Alle Dienstpläne', () => go('/plan')], ['Mit KI erstellen', () => aiPrompt('plan')]);
+  else if (here === 'form') items.push(NEW.form, ['Alle Formulare', () => go('/form')], ['Mit KI erstellen', () => aiPrompt('form')]);
   else if (here === 'home') items.push(NEW.md, NEW.board, ['Datei öffnen …', () => openAsNew()]);
 
   if (here === 'md' || here === 'board' || here === 'plan' || here === 'form') {
