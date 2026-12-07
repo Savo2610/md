@@ -19,7 +19,12 @@ import { AGENT_PER_IP } from './registry';
 import { INBOX, INBOX_NAME } from './agents';
 import { fail, ip, json, readJson } from './http';
 
-export const formUrl = (origin: string, id: string) => `${origin}/form/${encodeURIComponent(id)}`;
+/** Eigene Adresse für Formulare (wie plan.veerka.mp: leitet nach md.veerka.mp/form weiter, /mcp und /api/forms antworten direkt). */
+export const FORM_HOST = 'forms.veerka.mp';
+
+/** Link zum Teilen: kurz über forms.veerka.mp/<id> (leitet nach md.veerka.mp/form/<id> weiter, #edit=… bleibt erhalten). */
+export const formUrl = (origin: string, id: string) =>
+  new URL(origin).hostname === 'md.veerka.mp' ? `https://${FORM_HOST}/${encodeURIComponent(id)}` : `${origin}/form/${encodeURIComponent(id)}`;
 
 export async function formsApi(req: Request, env: Env, parts: string[], origin: string): Promise<Response> {
   const method = req.method;

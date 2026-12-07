@@ -79,7 +79,8 @@
 //   POST   /api/me/memos/<id>/doc    Memo als md-Dokument (verknüpft), liefert { doc, url }
 //
 // Weitere Domains: memos.veerka.mp → /memos, board.veerka.mp und wb.veerka.mp
-// → neues Board, pack.veerka.mp → Packliste, plan.veerka.mp → Dienstpläne
+// → neues Board, pack.veerka.mp → Packliste, plan.veerka.mp → Dienstpläne,
+// forms.veerka.mp → Formulare (forms.veerka.mp/new legt eins an)
 // (dort antworten /mcp und /api/plans direkt).
 
 import { render } from '../shared/render';
@@ -96,6 +97,7 @@ import { decodeURIComponentSafe, fail, moved, notFound, redirect, text } from '.
 import { memoFile, memosPage } from './memos';
 import { accountBoot, MD_APP, page, PACK_APP, PLAN_APP, privacyPage, rawMarkdown } from './pages';
 import { mcp, PLAN_HOST, userPid } from './plans';
+import { FORM_HOST } from './forms';
 
 export { Doc } from './doc';
 export { Registry } from './registry';
@@ -122,6 +124,10 @@ export default {
     if (url.hostname === PLAN_HOST && path !== '/mcp' && !path.startsWith('/api/plans') && path !== '/llms.txt') {
       return redirect(path === '/' ? 'https://md.veerka.mp/plan' : `https://md.veerka.mp/plan${path}`);
     }
+    // Formulare genauso: forms.veerka.mp/<id> ist der kurze Link zum Ausfüllen.
+    if (url.hostname === FORM_HOST && path !== '/mcp' && !path.startsWith('/api/forms') && path !== '/llms.txt') {
+      return redirect(`https://md.veerka.mp/form${path === '/' ? '' : path}${url.search}`);
+    }
 
     if (/^\/(assets|fonts|icons)\//.test(path) || STATIC_FILES.has(path)) return env.ASSETS.fetch(req);
     if (path === '/robots.txt') {
@@ -131,7 +137,7 @@ export default {
       // Trainings-Crawler sperrt Cloudflare (verwaltete robots.txt davor).
       return text('# Dokumente sind per noindex von Suchmaschinen ausgenommen.\n# KI-Agenten: https://md.veerka.mp/llms.txt\n', 200, { 'cache-control': 'public, max-age=86400' });
     }
-    if (path === '/llms.txt') return agentGuide(url.hostname === PLAN_HOST ? 'https://md.veerka.mp' : url.origin);
+    if (path === '/llms.txt') return agentGuide(url.hostname === PLAN_HOST || url.hostname === FORM_HOST ? 'https://md.veerka.mp' : url.origin);
     if (path === '/mcp') {
       try {
         return await mcp(req, env);

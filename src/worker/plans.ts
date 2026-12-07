@@ -22,7 +22,7 @@ import { AGENT_PER_IP } from './registry';
 import { INBOX, INBOX_NAME } from './agents';
 import { fail, ip, json, readJson } from './http';
 import { callPackTool, PACK_TOOLS } from './packs';
-import { callFormTool, FORM_TOOLS } from './forms';
+import { callFormTool, FORM_HOST, FORM_TOOLS } from './forms';
 
 /** Eigene Adresse für Dienstpläne (leitet nach md.veerka.mp/plan weiter, nur /mcp antwortet direkt). */
 export const PLAN_HOST = 'plan.veerka.mp';
@@ -31,7 +31,7 @@ const CANONICAL = 'https://md.veerka.mp';
 /** Links zeigen auf md (dort liegen Schlüssel, Konto und App), auch wenn die Anfrage über die Plan-Adresse kam. */
 export function planOrigin(req: Request): string {
   const u = new URL(req.url);
-  return u.hostname === PLAN_HOST ? CANONICAL : u.origin;
+  return u.hostname === PLAN_HOST || u.hostname === FORM_HOST ? CANONICAL : u.origin;
 }
 /** Link zum Teilen: kurz über plan.veerka.mp/<id> (leitet nach md.veerka.mp/plan/<id> weiter, das #edit=… bleibt dabei erhalten). */
 export const planUrl = (origin: string, id: string) =>

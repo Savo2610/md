@@ -1043,7 +1043,7 @@ export function mountForm(o: FormOptions): FormHandle {
   }
 
   function copyLink() {
-    const url = `${location.origin}/form/${encodeURIComponent(o.id)}`;
+    const url = location.hostname === 'md.veerka.mp' ? `https://forms.veerka.mp/${encodeURIComponent(o.id)}` : `${location.origin}/form/${encodeURIComponent(o.id)}`;
     navigator.clipboard.writeText(url).then(() => o.toast('Link kopiert.'), () => o.share());
   }
 

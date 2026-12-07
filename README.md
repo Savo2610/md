@@ -132,7 +132,8 @@ lange Antworten, Zahl, E-Mail, eine oder mehrere Auswahlen (auch mit
 Abschnitte. Ausgefüllt wird eine Frage nach der anderen, groß in der Mitte:
 Eine Auswahl führt von selbst weiter, A, B, C wählen, Enter geht weiter.
 Die Antworten sieht nur, wer den Bearbeiten-Link hat, als Übersicht mit
-Balken, einzeln oder als CSV. Agenten legen Formulare mit `create_form` bzw.
+Balken, einzeln oder als CSV. Geteilt wird kurz als `forms.veerka.mp/<id>`,
+`forms.veerka.mp/new` legt ein neues Formular an. Agenten legen Formulare mit `create_form` bzw.
 `POST /api/forms` an und lesen Antworten mit `get_form_responses`.
 
 ## Für KI-Agenten
