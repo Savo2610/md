@@ -678,7 +678,8 @@ if (!LIVE && vars.DEV_LOGIN === '1') {
   const q = Object.fromEntries(form.questions.map(x => [x.title, x.id]));
   ok(form.questions.length === 6 && form.responses === 0 && form.questions[1].other === true, 'GET /api/forms/<id>: Fragen ohne Antworten');
   // Lokal gilt Cloudflares Test-Secret: jedes Token besteht, ein fehlendes nicht.
-  const submit = (answers, token = 'XXXX.DUMMY.TOKEN.XXXX') => fetch(`${BASE}/api/forms/${formId}/submit`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ answers, token }) });
+  // Live besteht das Dummy-Token Turnstile nicht; dort geht es mit API-Schlüssel (überspringt Turnstile).
+  const submit = (answers, token = 'XXXX.DUMMY.TOKEN.XXXX') => fetch(`${BASE}/api/forms/${formId}/submit`, { method: 'POST', headers: { 'content-type': 'application/json', ...(LIVE && token ? API : {}) }, body: JSON.stringify({ answers, token }) });
   r = await submit({ [q.Name]: 'Ada', [q.Raster]: { A: 'x', B: 'y' } }, '');
   ok(r.status === 403, 'Absenden ohne Turnstile-Token → 403');
   r = await submit({ [q.Farbe]: 'Rot' });
