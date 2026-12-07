@@ -277,7 +277,7 @@ Live-Test ohne 2FA-Teil:
 | `src/shared/board.ts` | Board-Datenmodell, Board → Markdown (Server und Browser) |
 | `src/client/table.ts` | Tabellen: Tab/Enter, Ausrichten, Einfügen aus Tabellenprogrammen |
 | `src/client/settings.ts` | Einstellungen (Darstellung, Öffnen, Name, Rechtschreibung) |
-| `src/client/home.ts` | Übersicht (`/home`): Neu für jede Art, Liste, Suche, Tag-Filter, Konto |
+| `src/client/home.ts` | Übersicht (`/home`): Neues Dokument/Board, Wege zu Packlisten, Dienstplänen, Formularen, Memos; Liste, Suche, Tag-Filter, Konto |
 | `src/client/code.ts` | Code eingeben (`/code`) |
 | `src/client/memos.ts` | Memos (`/memos`): Liste, Tags, Anhänge anzeigen, Bearbeiten/Löschen, Offline-Warteschlange |
 | `src/client/memo-editor.ts` | Memo-Eingabe: CodeMirror, Anhänge, Sprachmemo, Standort |

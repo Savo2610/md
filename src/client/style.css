@@ -1302,21 +1302,21 @@ body.pk-paged #bar { border-bottom: 0; }
 .umzug-foot { margin-top: 22px; }
 @media (max-width: 600px) { .umzug { padding-top: calc(var(--bar) + 24px); } }
 
-/* Übersicht: alle Arten neu anlegen. Oben Dokument und Board (die stehen in
-   der Liste darunter), darunter die drei mit eigener App. */
-.home-new-row { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; margin-bottom: 18px; }
-.home-new-row .home-new { grid-column: span 2; min-width: 0; margin-bottom: 0; padding: 11px 14px; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.home-new-row .home-new.main { grid-column: span 3; padding: 13px 14px; font-size: 16px; }
-.home-apps { display: flex; align-items: center; margin-right: 6px; }
-.home-app { padding: 6px 8px; font-size: 14px; color: var(--muted); text-decoration: none; white-space: nowrap; border-radius: 4px; }
+/* Übersicht: oben Dokument und Board neu anlegen (die stehen in der Liste
+   darunter), darunter die Apps mit eigener Übersicht. */
+.home-new-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-bottom: 18px; }
+.home-new-row .home-new.main { grid-column: span 2; min-width: 0; margin-bottom: 0; padding: 13px 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Die Apps: kein „+“, leiser als Neu anlegen, ein Klick führt zu ihrer Übersicht. */
+.home-app {
+  min-width: 0; padding: 10px 8px; border: 1px solid var(--line); border-radius: 6px; text-align: center;
+  font-size: 14px; color: var(--fg-soft); text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 .home-app:hover, .home-app:active { color: var(--fg); background: var(--soft); }
-/* Schmal passen die Links nicht neben „md“ und das Konto; dort reichen die Neu-Knöpfe und das md-Menü. */
-@media (max-width: 480px) { .home-apps { display: none; } }
 @media (max-width: 420px) {
   .home-new-row { gap: 6px; }
-  .home-new-row .home-new, .home-new-row .home-new.main { padding: 12px 8px; font-size: 14px; }
+  .home-new-row .home-new.main { padding: 12px 8px; font-size: 14px; }
   .home-new-row .home-new::before { margin-right: 4px; }
-  .home-apps { margin-right: 2px; }
+  .home-app { grid-column: span 2; }
 }
 /* Art vor dem Titel: Dokument oder Board, leise */
 .kind-icon { width: 14px; height: 14px; margin-right: 8px; vertical-align: -2px; fill: none; stroke: var(--muted); stroke-width: 1.2; stroke-linecap: round; stroke-linejoin: round; }

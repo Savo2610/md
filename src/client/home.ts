@@ -23,23 +23,20 @@ export function start() {
   const brand = el('button', { type: 'button', class: 'brand', title: 'Menü', 'aria-haspopup': 'dialog' }, 'md');
   brand.addEventListener('click', () => menu('left', toolMenu('home')));
   dropZone(file => openAsNew(file));
-  // Packlisten und Memos: eigene Apps, oben nur der Weg dorthin (neue legt man
-  // selten an, und dann dort).
-  const apps = el('nav', { class: 'home-apps', 'aria-label': 'Weitere Apps' });
-  for (const [label, href] of [['Packlisten', '/pack'], ['Dienstpläne', '/plan'], ['Formulare', '/form'], ['Memos', '/memos']]) apps.append(el('a', { href, class: 'home-app' }, label));
   const bar = el('header', { id: 'bar' },
     el('div', { class: 'bar-left' }, brand),
-    el('div', { class: 'bar-right' }, apps, right),
+    el('div', { class: 'bar-right' }, right),
   );
   document.body.prepend(bar);
 
   const main = el('div', { class: 'home' });
   app.append(main);
 
-  // Neu anlegen: jede Art. Dokument und Board groß, sie stehen in der Liste darunter.
-  const create = el('nav', { class: 'home-new-row', 'aria-label': 'Neu' });
-  for (const [label, href, main] of [['Dokument', '/', true], ['Board', '/#board', true], ['Packliste', '/pack/new'], ['Dienstplan', '/plan/new'], ['Formular', '/form/new']] as [string, string, boolean?][]) {
-    const a = el('a', { href, class: main ? 'home-new main' : 'home-new' }, label);
+  // Oben: Dokument und Board neu anlegen (sie stehen in der Liste darunter).
+  // Darunter die Apps mit eigener Übersicht; neu angelegt wird dort.
+  const create = el('nav', { class: 'home-new-row', 'aria-label': 'Neu und Apps' });
+  for (const [label, href] of [['Dokument', '/'], ['Board', '/#board']]) {
+    const a = el('a', { href, class: 'home-new main' }, label);
     a.addEventListener('click', e => {
       if (!navigator.onLine) {
         e.preventDefault();
@@ -47,6 +44,9 @@ export function start() {
       }
     });
     create.append(a);
+  }
+  for (const [label, href] of [['Packlisten', '/pack'], ['Dienstpläne', '/plan'], ['Formulare', '/form'], ['Memos', '/memos']]) {
+    create.append(el('a', { href, class: 'home-app' }, label));
   }
 
   // Nach Art filtern (?art=md|board), z. B. „Alle Boards“ aus dem Menü.
