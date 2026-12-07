@@ -1710,7 +1710,8 @@ export function mountPlan(o: PlanOptions): PlanHandle {
         items.push([group === 'task' ? 'Nach Zeit ordnen' : 'Nach Aufgaben ordnen', () => change(() => setMeta(ydoc, { group: group === 'task' ? 'time' : 'task' }))]);
         items.push([closed ? 'Eintragen öffnen' : 'Eintragen schließen', () => change(() => setMeta(ydoc, { closed: !closed }))]);
       }
-      if (canEdit) items.push([planBlocks(ydoc).length ? 'Mit KI bearbeiten' : 'Mit KI erstellen', () => openAi(!planBlocks(ydoc).length)]);
+      // Im ⋯-Menü immer „bearbeiten“ (dieser Plan, auch wenn er noch leer ist); „erstellen“ = neu, im md-Menü.
+      if (canEdit) items.push(['Mit KI bearbeiten', () => openAi(!planBlocks(ydoc).length)]);
       return items;
     },
     destroy() {

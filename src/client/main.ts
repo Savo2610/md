@@ -803,10 +803,11 @@ function startDoc(boot: Boot, host?: HTMLElement): DocSession {
     if (plan) items.push(...plan.menuItems());
     if (form) items.push(...form.menuItems());
     // Dokumente und Packlisten: Prompt für den eigenen KI-Assistenten (Pläne haben ihn im eigenen Menü).
-    if (!isBoard && !isPlan && !isForm) {
+    // Hier nur fürs offene Dokument; etwas Neues mit KI erstellen steht im md-Menü.
+    if (!isBoard && !isPlan && !isForm && exists && editKey) {
       const kind = isPack ? 'pack' : 'md';
-      if (exists && editKey) { const key = editKey; items.push(['Mit KI bearbeiten', () => aiPrompt(kind, { id, key })]); }
-      else if (!exists) items.push(['Mit KI erstellen', () => aiPrompt(kind)]);
+      const key = editKey;
+      items.push(['Mit KI bearbeiten', () => aiPrompt(kind, { id, key })]);
     }
     if (isPack || isPlan || isForm) {
       // Kein Herunterladen: „Markdown kopieren“ und /<id>.md reichen (Pläne drucken über ihr eigenes Menü).

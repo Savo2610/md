@@ -1,19 +1,17 @@
 // Menü hinter „md“: überall gleich aufgebaut, aber passend zum Werkzeug.
 //
-//   1. Was man hier tun kann (Neues Dokument, Alle Dokumente …), dazu überall
-//      „Code eingeben“ (Code aus „Teilen“ öffnet das Dokument dazu)
-//   2. Zuletzt geöffnet – nur von derselben Art (nicht bei Packlisten: die
+//   1. Was man hier tun kann (Neues Dokument, Alle Dokumente …)
+//   2. Zuletzt geöffnet – drei von derselben Art (nicht bei Packlisten: die
 //      stehen alle als Reiter oben)
-//   3. Die anderen Werkzeuge (Dokumente, Boards, Packlisten, Memos);
-//      Packlisten und Memos zeigen sich gegenseitig zuerst (beides eigene Apps).
-//      Neu angelegt werden sie dort, nicht von außen (das braucht man selten).
-//   4. Konto, Einstellungen
+//   3. Alle Bereiche als kleines Raster, der aktuelle markiert. Neu angelegt
+//      wird dort bzw. oben, nicht von außen.
+//   4. Leise Fußzeile: Konto, dann Code eingeben, Einstellungen, Datenschutz
 //
 // Die Übersicht (/home) filtert über ?art=md|board nach Art; Packlisten stehen dort nicht.
 
 import { aiPrompt } from './ai';
 import { el, recent, ago, docTags, docHref, toast, recentTitle, codeDialog, type MenuItem, type Recent } from './ui';
-import { accountItems } from './account';
+import { accountLine } from './account';
 import { fineRow } from './settings';
 import { openAsNew } from './importer';
 
@@ -44,6 +42,16 @@ const TOOLS: [Tool, string, string][] = [
   ['memos', 'Memos', '/memos'],
 ];
 
+/** Alle Bereiche als Raster (3 × 2), der aktuelle markiert. */
+function toolGrid(here: Tool): HTMLElement {
+  const grid = el('nav', { class: 'menu-tools', 'aria-label': 'Bereiche' });
+  for (const [t, label, href] of TOOLS) {
+    const a = el('a', { href, ...(t === here ? { 'aria-current': 'page', class: 'here' } : {}) }, label);
+    grid.append(a);
+  }
+  return grid;
+}
+
 function recentRow(r: Recent): HTMLElement {
   const tags = docTags(r);
   return el('a', { href: docHref(r.id, r.kind), class: 'recent' },
@@ -56,31 +64,28 @@ function recentRow(r: Recent): HTMLElement {
 export function toolMenu(here: Tool, current = ''): MenuItem[] {
   const items: MenuItem[] = [];
 
-  if (here === 'md') items.push(NEW.md, ['Mit KI erstellen', () => aiPrompt('md')], ['Datei öffnen …', () => openAsNew()], ['Alle Dokumente', () => go('/home?art=md')]);
+  // Reihenfolge: Neu, Alle, dann Datei öffnen bzw. Mit KI erstellen (legt etwas Neues an;
+  // „Mit KI bearbeiten“ fürs offene Dokument steht im ⋯-Menü).
+  if (here === 'md') items.push(NEW.md, ['Alle Dokumente', () => go('/home?art=md')], ['Datei öffnen …', () => openAsNew()], ['Mit KI erstellen', () => aiPrompt('md')]);
   else if (here === 'board') items.push(NEW.board, ['Alle Boards', () => go('/home?art=board')]);
   else if (here === 'pack') items.push(NEW.pack, ['Mit KI erstellen', () => aiPrompt('pack')]);
-  else if (here === 'plan') items.push(NEW.plan, ['Mit KI erstellen', () => aiPrompt('plan')], ['Alle Dienstpläne', () => go('/plan')]);
-  else if (here === 'form') items.push(NEW.form, ['Alle Formulare', () => go('/form')]);
+  else if (here === 'plan') items.push(NEW.plan, ['Alle Dienstpläne', () => go('/plan')], ['Mit KI erstellen', () => aiPrompt('plan')]);
+  else if (here === 'form') items.push(NEW.form, ['Alle Formulare', () => go('/form')], ['Mit KI erstellen', () => aiPrompt('form')]);
   else if (here === 'home') items.push(NEW.md, NEW.board, ['Datei öffnen …', () => openAsNew()]);
-  // Code aus „Teilen“: öffnet das Dokument dazu, egal von wo.
-  items.push(['Code eingeben', codeDialog]);
 
   if (here === 'md' || here === 'board' || here === 'plan' || here === 'form') {
-    const same = recent.list().filter(r => kindOf(r) === here && r.id !== current && !r.trashed).slice(0, 5);
+    const same = recent.list().filter(r => kindOf(r) === here && r.id !== current && !r.trashed).slice(0, 3);
     if (same.length) {
       items.push(el('div', { class: 'menu-label' }, 'Zuletzt geöffnet'));
       for (const r of same) items.push(recentRow(r));
     }
   }
 
-  // In der Übersicht sind Dokumente und Boards Filter auf der Seite selbst.
-  const sibling: Tool | '' = here === 'pack' ? 'memos' : here === 'memos' ? 'pack' : '';
-  const others = TOOLS.filter(([t]) => t !== here && !(here === 'home' && (t === 'md' || t === 'board')))
-    .sort((a, b) => Number(b[0] === sibling) - Number(a[0] === sibling));
-  items.push(el('div', { class: 'menu-label' }, here === 'home' ? 'Werkzeuge' : 'Weitere'));
-  for (const [, label, href] of others) items.push([label, () => go(href)]);
-
-  if (here !== 'home') items.push(...accountItems()); // dort oben rechts
-  items.push(fineRow());
+  items.push(toolGrid(here));
+  // Auf /home steht das Konto oben rechts.
+  const acc = here === 'home' ? null : accountLine();
+  if (acc) items.push(acc);
+  // Code aus „Teilen“: öffnet das Dokument dazu, egal von wo (auch über md…/code).
+  items.push(fineRow([['Code eingeben', codeDialog]]));
   return items;
 }
