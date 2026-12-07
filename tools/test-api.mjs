@@ -769,6 +769,8 @@ if (!LIVE && vars.DEV_LOGIN === '1') {
   ok(d.result.isError, 'MCP edit_doc: entweder markdown oder edits');
   d = await call('edit_doc', { doc: mc.editUrl, markdown: '# Neu' });
   ok(!d.result.isError && (await (await fetch(`${BASE}/${mid}.md`)).text()) === '# Neu', 'MCP edit_doc: ganzen Text ersetzen');
+  d = await call('edit_doc', { doc: mid, edits: [{ append: 'Per API-Schlüssel' }] }, API);
+  ok(!d.result.isError && (await (await fetch(`${BASE}/${mid}.md`)).text()).endsWith('Per API-Schlüssel'), 'MCP edit_doc mit API-Schlüssel statt Bearbeitungsschlüssel');
   await fetch(`${BASE}/api/docs/${mid}`, { method: 'DELETE', headers: API });
 }
 

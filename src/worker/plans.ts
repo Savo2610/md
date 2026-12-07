@@ -16,7 +16,7 @@ import * as Y from 'yjs';
 import { buildPlan, planMarkdown, type PlanActionInput, type PlanOp, type PlanSpec } from '../shared/plan';
 import { randomId } from './crypto';
 import { currentUser, type User } from './auth';
-import { isAdmin, normalizeId } from './access';
+import { canEditWith, normalizeId } from './access';
 import { docStub, type Env } from './env';
 import { INBOX, INBOX_NAME } from './agents';
 import { fail, ip, json, readJson } from './http';
@@ -53,7 +53,7 @@ export async function plansApi(req: Request, env: Env, parts: string[]): Promise
   }
 
   if (!parts[1] && method === 'PATCH') {
-    if (!(await mayEdit(req, env, id, req.headers.get('x-edit-key')))) return fail(401, 'Edit key is missing or wrong (header X-Edit-Key).');
+    if (!(await canEditWith(req, env, id, req.headers.get('x-edit-key')))) return fail(401, 'Edit key is missing or wrong (header X-Edit-Key).');
     const { ops } = await readJson<{ ops: PlanOp[] }>(req);
     const r = await stub.planOps(JSON.stringify(ops ?? null));
     if (!r.ok) return fail(r.status || 400, r.error || 'Did not work.');
@@ -83,11 +83,6 @@ export async function plansApi(req: Request, env: Env, parts: string[]): Promise
   }
 
   return fail(404, 'Unbekannt.');
-}
-
-async function mayEdit(req: Request, env: Env, id: string, key: string | null): Promise<boolean> {
-  if (await isAdmin(req, env)) return true;
-  return !!key && docStub(env, id).checkKey(key);
 }
 
 /** Anlegen für Agenten (Kontingent, Schlüssel und Empfänger: create.ts). */
@@ -198,7 +193,7 @@ export async function callPlanTool(req: Request, env: Env, origin: string, name:
   }
   if (name === 'edit_plan') {
     const editKey = typeof args.edit_key === 'string' && args.edit_key ? args.edit_key : key;
-    if (!editKey || !(await stub.checkKey(editKey))) throw new Error('Edit key missing or wrong. It is in the edit link after #edit=.');
+    if (!(await canEditWith(req, env, id, editKey))) throw new Error('Edit key missing or wrong. It is in the edit link after #edit=.');
     const r = await stub.planOps(JSON.stringify(args.ops ?? null));
     if (!r.ok) throw new Error(r.error);
     return { id, url: planUrl(origin, id), results: r.results };

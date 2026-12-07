@@ -57,6 +57,15 @@ export async function canEdit(req: Request, env: Env, id: string): Promise<boole
   return docStub(env, id).checkKey(req.headers.get('x-edit-key'));
 }
 
+/**
+ * Bearbeiten mit einem Schlüssel, der nicht aus dem Header kommt (MCP:
+ * edit_key bzw. #edit= im Link), oder als Admin (API-Schlüssel als Bearer).
+ */
+export async function canEditWith(req: Request, env: Env, id: string, key: string | null): Promise<boolean> {
+  if (await isAdmin(req, env)) return true;
+  return !!key && docStub(env, id).checkKey(key);
+}
+
 /** Cloudflare Turnstile. Ohne TURNSTILE_SECRET (lokal) immer bestanden. */
 export async function turnstileOk(env: Env, token: unknown, remoteip: string): Promise<boolean> {
   if (!env.TURNSTILE_SECRET) return true;

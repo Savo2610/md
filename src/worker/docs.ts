@@ -3,6 +3,7 @@
 // Die übrigen Routen unter /api/docs stehen in api.ts.
 
 import { MAX_CHARS } from './doc';
+import { canEditWith } from './access';
 import { docStub, type Env } from './env';
 import { INBOX, INBOX_NAME } from './agents';
 import { createForAgent, isProblem, type Created, type Problem } from './create';
@@ -92,7 +93,7 @@ export async function callDocTool(req: Request, env: Env, origin: string, name: 
   if (name !== 'edit_doc') throw new Error(`Unknown tool "${name}".`);
   const stub = docStub(env, id);
   const editKey = typeof args.edit_key === 'string' && args.edit_key ? args.edit_key : ref.key;
-  if (!editKey || !(await stub.checkKey(editKey))) throw new Error('Edit key missing or wrong. It is in the edit link after #edit=.');
+  if (!(await canEditWith(req, env, id, editKey))) throw new Error('Edit key missing or wrong. It is in the edit link after #edit=.');
   if (kind === 'board') throw new Error('Boards can only be edited in the browser.');
   if (kind !== 'md') throw new Error(`This is not a Markdown document. Use edit_${kind}.`);
   const hasText = typeof args.markdown === 'string';

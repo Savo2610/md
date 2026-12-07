@@ -8,7 +8,7 @@
 
 import * as Y from 'yjs';
 import { buildPack, packMarkdown, CATEGORIES, type PackOp, type PackSpec } from '../shared/pack';
-import { isAdmin, normalizeId } from './access';
+import { canEditWith, isAdmin, normalizeId } from './access';
 import { docStub, type Env } from './env';
 import { INBOX, INBOX_NAME } from './agents';
 import { fail, json, readJson } from './http';
@@ -122,7 +122,7 @@ export async function callPackTool(req: Request, env: Env, origin: string, name:
     return { id, url: packUrl(origin, id), ...state };
   }
   const editKey = typeof args.edit_key === 'string' && args.edit_key ? args.edit_key : key;
-  if (!editKey || !(await stub.checkKey(editKey))) throw new Error('Edit key missing or wrong. It is in the edit link after #edit=.');
+  if (!(await canEditWith(req, env, id, editKey))) throw new Error('Edit key missing or wrong. It is in the edit link after #edit=.');
   const r = await stub.packOps(JSON.stringify(args.ops ?? null));
   if (!r.ok) throw new Error(r.error);
   return { id, url: packUrl(origin, id), results: r.results };
