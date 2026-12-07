@@ -95,11 +95,11 @@ export function settingsDialog() {
 }
 
 /** Kleine Zeile unten im Menü: Einstellungen · Datenschutz. */
-export function fineRow(): HTMLElement {
-  const settings = el('button', { type: 'button' }, 'Einstellungen');
-  settings.addEventListener('click', () => {
-    settings.closest('dialog')?.close();
-    settingsDialog();
-  });
-  return el('div', { class: 'menu-fine' }, settings, el('a', { href: '/datenschutz' }, 'Datenschutz'));
+export function fineRow(extra: [string, () => void][] = []): HTMLElement {
+  const act = (label: string, run: () => void) => {
+    const b = el('button', { type: 'button' }, label);
+    b.addEventListener('click', () => { b.closest('dialog')?.close(); run(); });
+    return b;
+  };
+  return el('div', { class: 'menu-fine' }, ...extra.map(([l, r]) => act(l, r)), act('Einstellungen', settingsDialog), el('a', { href: '/datenschutz' }, 'Datenschutz'));
 }

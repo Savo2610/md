@@ -508,6 +508,9 @@ button.t.strong { color: var(--fg); font-weight: 700; }
   dialog.dlg-menu { padding-top: 8px; }
   dialog.dlg-menu::backdrop { background: rgba(0, 0, 0, .18); }
   .menu button, .menu a.recent { padding: 13px 12px; font-size: 16px; }
+  .menu .menu-tools a { padding: 11px 6px; font-size: 15px; }
+  .menu .menu-account, .menu .menu-account button { font-size: 14px; }
+  .menu .menu-account button { padding: 6px 0; }
   .tag-form .field-line input { font-size: 16px; }
   .menu-label { padding: 14px 12px 6px; }
   .field-line input, .name-row input { font-size: 16px; } /* iOS zoomt sonst beim Antippen */
@@ -593,7 +596,21 @@ button.t.boxed.small { padding: 3px 8px; font-size: 12px; }
 }
 .avatar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 button.t.avatar-btn { padding: 4px; border-radius: 50%; }
-.menu .menu-fine { display: flex; gap: 14px; padding: 8px 12px 4px; border-top: 1px solid var(--line); margin-top: 4px; }
+/* md-Menü: Bereiche als Raster, darunter leise Konto und Kleingedrucktes */
+.menu .menu-tools { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; padding: 8px 4px 6px; border-top: 1px solid var(--line); margin-top: 4px; }
+.menu .menu-tools a {
+  padding: 7px 6px; border-radius: 4px; font-size: 13px; text-align: center; text-decoration: none; color: var(--fg-soft);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.menu .menu-tools a:hover, .menu .menu-tools a:focus-visible { background: var(--soft); color: var(--fg); outline: none; }
+.menu > .menu-tools:first-child { border-top: 0; margin-top: 0; padding-top: 4px; }
+.menu .menu-tools a.here { background: var(--soft); color: var(--fg); font-weight: 700; }
+.menu .menu-account { display: flex; align-items: center; gap: 10px; padding: 8px 12px 0; border-top: 1px solid var(--line); margin-top: 2px; font-size: 13px; }
+.menu .menu-account-name { flex: 1; min-width: 0; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.menu .menu-account button { padding: 0; font-size: 13px; color: var(--fg-soft); background: none; }
+.menu .menu-account button:hover { color: var(--fg); background: none; }
+.menu .menu-fine { display: flex; flex-wrap: wrap; gap: 4px 14px; padding: 8px 12px 4px; border-top: 1px solid var(--line); margin-top: 4px; }
+.menu .menu-account + .menu-fine { border-top: 0; margin-top: 0; }
 .menu .menu-fine a, .menu .menu-fine button { padding: 0; font-size: 12px; color: var(--muted); text-decoration: none; background: none; border: 0; border-radius: 0; cursor: pointer; }
 .menu .menu-fine a:hover, .menu .menu-fine button:hover { color: var(--fg-soft); background: none; }
 

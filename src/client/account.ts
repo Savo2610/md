@@ -120,6 +120,21 @@ export function accountItems(): MenuItem[] {
   ];
 }
 
+/**
+ * Konto als eine Zeile unten im md-Menü: E-Mail und „Abmelden“ bzw.
+ * „Mit Google anmelden“. null, wenn Anmelden ausgeschaltet ist.
+ */
+export function accountLine(): HTMLElement | null {
+  if (!enabled) return null;
+  const act = (label: string, run: () => void) => {
+    const b = el('button', { type: 'button' }, label);
+    b.addEventListener('click', () => { b.closest('dialog')?.close(); run(); });
+    return b;
+  };
+  if (!user) return el('div', { class: 'menu-account' }, act('Mit Google anmelden', () => account.login()));
+  return el('div', { class: 'menu-account' }, el('span', { class: 'menu-account-name' }, user.email || user.name), act('Abmelden', () => account.logout()));
+}
+
 /** Rundes Bild bzw. Anfangsbuchstabe für die Kopfleiste. */
 export function avatar(u: User): HTMLElement {
   const box = el('span', { class: 'avatar', 'aria-hidden': 'true' }, (u.name || u.email || '?').trim().charAt(0).toUpperCase());
