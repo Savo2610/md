@@ -3,8 +3,10 @@
 //
 //   POST   /api/forms                          Formular anlegen ({ title, info, questions, to? })
 //   GET    /api/forms/<id>                     Aufbau als JSON (ohne Antworten, mit ihrer Anzahl)
-//   POST   /api/forms/<id>/submit              Antwort absenden ({ answers: { <Frage-ID>: … } })
+//   POST   /api/forms/<id>/submit              Antwort absenden ({ answers: { <Frage-ID>: … }, token }),
+//                                               ohne Konto bzw. API-Schlüssel mit Turnstile-Token
 //   GET    /api/forms/<id>/responses           alle Antworten (X-Edit-Key oder Bearer API_KEY)
+//   POST   /api/forms/<id>/responses           Antworten übernehmen ({ responses: [{ at, answers }] }, X-Edit-Key)
 //   DELETE /api/forms/<id>/responses[/<rid>]   eine bzw. alle Antworten löschen (X-Edit-Key)
 //
 // Dazu die MCP-Werkzeuge create_form, get_form, get_form_responses (Server unter /mcp).
@@ -13,7 +15,8 @@ import * as Y from 'yjs';
 import { buildForm, formMarkdown, QUESTION_TYPES, type FormSpec } from '../shared/form';
 import { titleOf } from '../shared/title';
 import { randomId } from './crypto';
-import { isAdmin, normalizeId } from './access';
+import { isAdmin, normalizeId, turnstileOk } from './access';
+import { currentUser } from './auth';
 import { docStub, registry, type Env } from './env';
 import { AGENT_PER_IP } from './registry';
 import { INBOX, INBOX_NAME } from './agents';
@@ -45,7 +48,9 @@ export async function formsApi(req: Request, env: Env, parts: string[], origin: 
   if (parts[1] === 'submit' && !parts[2] && method === 'POST') {
     const { success } = await env.UPLOAD_LIMIT.limit({ key: `form:${ip(req)}` });
     if (!success) return fail(429, 'Zu viele Antworten auf einmal. Bitte kurz warten.');
-    const body = await readJson<{ answers: Record<string, unknown> }>(req);
+    const body = await readJson<{ answers: Record<string, unknown>; token: string }>(req);
+    const trusted = (await currentUser(req, env)) || (await isAdmin(req, env));
+    if (!trusted && !(await turnstileOk(env, body.token, ip(req)))) return fail(403, 'Spam-Schutz nicht bestanden. Bitte Seite neu laden.');
     const r = await stub.formSubmit(JSON.stringify(body.answers ?? {}));
     if (!r.ok) return json({ error: r.error, ...(r.errors ? { errors: r.errors } : {}) }, r.status || 400);
     return json({ ok: true, n: r.n });
@@ -58,6 +63,12 @@ export async function formsApi(req: Request, env: Env, parts: string[], origin: 
       const list = await stub.formResponses();
       if (!list) return fail(404, 'Formular nicht gefunden.');
       return json({ id, responses: list });
+    }
+    if (method === 'POST' && !parts[2]) {
+      const body = await readJson<{ responses: unknown[] }>(req);
+      const r = await stub.formImport(JSON.stringify(body.responses ?? null));
+      if (!r.ok) return json({ error: r.error, ...(r.errors ? { errors: r.errors } : {}) }, r.status || 400);
+      return json({ ok: true, added: r.added });
     }
     if (method === 'DELETE') {
       if (!(await stub.formDelete(parts[2] || null))) return fail(404, 'Formular nicht gefunden.');
@@ -113,8 +124,8 @@ const QUESTION_SCHEMA = {
     other: { type: 'boolean', description: 'choice, multi: add an "other" answer with a text field' },
     min: { type: 'integer', enum: [0, 1], description: 'scale: lowest value (default 1)' },
     max: { type: 'integer', minimum: 2, maximum: 10, description: 'scale: highest value (default 5); rating: number of stars (3–10, default 5)' },
-    lo: { type: 'string', description: 'scale: label of the lowest value' },
-    hi: { type: 'string', description: 'scale: label of the highest value' },
+    lo: { type: 'string', description: 'scale, rating: label of the lowest value' },
+    hi: { type: 'string', description: 'scale, rating: label of the highest value' },
     rows: { type: 'array', items: { type: 'string' }, description: 'grid' },
     cols: { type: 'array', items: { type: 'string' }, description: 'grid' },
   },

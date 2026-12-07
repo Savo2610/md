@@ -1,11 +1,11 @@
 // „Mit KI erstellen“ / „Mit KI bearbeiten“: ein Prompt zum Kopieren für den
 // eigenen KI-Assistenten. Er legt per MCP bzw. HTTP-API ein Dokument, eine
-// Packliste oder einen Dienstplan an, oder ändert einen bestehenden. Zum
+// Packliste, einen Dienstplan oder ein Formular an, oder ändert einen bestehenden. Zum
 // Bearbeiten steht der Bearbeitungs-Link drin (nur wer ihn selbst hat).
 
 import { el, dialog } from './ui';
 
-export type AiKind = 'md' | 'pack' | 'plan';
+export type AiKind = 'md' | 'pack' | 'plan' | 'form';
 export interface AiEdit { id: string; key: string; empty?: boolean }
 
 export function aiPrompt(kind: AiKind, edit?: AiEdit) {
@@ -19,7 +19,17 @@ export function aiPrompt(kind: AiKind, edit?: AiEdit) {
     : `${origin}${kind === 'pack' ? '/pack' : ''}/${id}#edit=${edit.key}`;
   const tail = edit?.empty ? 'Lege an' : 'Ändere';
   let text: string;
-  if (kind === 'md') {
+  if (kind === 'form') {
+    // Formulare legt der Assistent nur neu an (ändern geht im Browser).
+    text = `Lege für mich ein Formular auf md.veerka.mp an (ausfüllen ohne Anmeldung, die Antworten sehe nur ich).
+
+- Mit MCP: Server ${live ? 'https://forms.veerka.mp/mcp' : mcp} (Streamable HTTP, ohne Anmeldung), Werkzeug create_form.
+- Ohne MCP: Anleitung unter ${guide}, Abschnitt „Forms“ (POST ${origin}/api/forms).
+
+Wähle zu jeder Frage den passenden Typ (Auswahl, Skala, Sterne, Text …) und markiere nur wirklich nötige Fragen als Pflicht. Gib mir danach den Bearbeiten-Link (editUrl, dort sehe ich auch die Antworten) und den Link zum Ausfüllen (url).
+
+Das Formular: `;
+  } else if (kind === 'md') {
     text = edit
       ? `Ändere für mich dieses Dokument auf md.veerka.mp:
 ${link}

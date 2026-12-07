@@ -664,12 +664,15 @@ if (!LIVE && vars.DEV_LOGIN === '1') {
     ],
   }) });
   d = await j(r);
-  ok(r.status === 201 && d.url.endsWith(`/form/${formId}`) && d.editKey, 'POST /api/forms legt Formular an');
+  ok(r.status === 201 && /\/(form\/)?form-test-/.test(d.url) && d.editKey, 'POST /api/forms legt Formular an');
   const formKey = d.editKey;
   const form = await j(await fetch(`${BASE}/api/forms/${formId}`));
   const q = Object.fromEntries(form.questions.map(x => [x.title, x.id]));
   ok(form.questions.length === 6 && form.responses === 0 && form.questions[1].other === true, 'GET /api/forms/<id>: Fragen ohne Antworten');
-  const submit = answers => fetch(`${BASE}/api/forms/${formId}/submit`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ answers }) });
+  // Lokal gilt Cloudflares Test-Secret: jedes Token besteht, ein fehlendes nicht.
+  const submit = (answers, token = 'XXXX.DUMMY.TOKEN.XXXX') => fetch(`${BASE}/api/forms/${formId}/submit`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ answers, token }) });
+  r = await submit({ [q.Name]: 'Ada', [q.Raster]: { A: 'x', B: 'y' } }, '');
+  ok(r.status === 403, 'Absenden ohne Turnstile-Token → 403');
   r = await submit({ [q.Farbe]: 'Rot' });
   d = await j(r);
   ok(r.status === 400 && d.errors[q.Name] && d.errors[q.Raster], 'Pflichtfragen fehlen → 400 mit Fehlern je Frage');
@@ -692,6 +695,14 @@ if (!LIVE && vars.DEV_LOGIN === '1') {
   ok(d.result.isError, 'MCP get_form_responses ohne Schlüssel → Fehler');
   d = await rpc({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'get_form_responses', arguments: { form: `${BASE}/form/${formId}#edit=${formKey}` } } });
   ok(!d.result.isError && d.result.structuredContent.responses.length === 1, 'MCP get_form_responses mit Bearbeiten-Link');
+  const imp = list => fetch(`${BASE}/api/forms/${formId}/responses`, { method: 'POST', headers: { 'x-edit-key': formKey, 'content-type': 'application/json' }, body: JSON.stringify({ responses: list }) });
+  r = await fetch(`${BASE}/api/forms/${formId}/responses`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"responses":[]}' });
+  ok(r.status === 401, 'Import ohne Schlüssel → 401');
+  r = await imp([{ at: '2026-03-22T01:51:33Z', answers: { [q.Farbe]: 'Blau' } }, { at: '2026-04-13T15:49:40Z', answers: { [q.Obst]: ['Lila'] } }]);
+  ok(r.status === 400 && (await j(await fetch(`${BASE}/api/forms/${formId}`))).responses === 1, 'Import mit unpassender Antwort: ganz oder gar nicht');
+  r = await imp([{ at: '2026-04-13T15:49:40Z', answers: { [q.Farbe]: 'Rot' } }, { at: '2026-03-22T01:51:33Z', answers: { [q.Farbe]: 'Blau', [q.Laune]: 7 } }]);
+  d = await j(await fetch(`${BASE}/api/forms/${formId}/responses`, { headers: { 'x-edit-key': formKey } }));
+  ok(r.ok && d.responses.length === 3 && d.responses[1].at === Date.parse('2026-03-22T01:51:33Z') && d.responses[1].n === 2, 'Import ohne Pflichtfragen, mit Originalzeit, nach Zeit nummeriert');
   r = await fetch(`${BASE}/api/forms/${formId}/responses`, { method: 'DELETE', headers: { 'x-edit-key': formKey } });
   ok(r.ok && (await j(await fetch(`${BASE}/api/forms/${formId}`))).responses === 0, 'Alle Antworten löschen');
   r = await fetch(`${BASE}/api/docs/${formId}`, { method: 'PUT', headers: { ...API, 'content-type': 'text/markdown' }, body: 'x' });

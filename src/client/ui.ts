@@ -304,3 +304,51 @@ export function unlockDialog(docId: string, done: (editKey: string | null) => vo
     return null;
   }));
 }
+
+// ── Spam-Schutz ─────────────────────────────────────────────────────────────
+
+interface TurnstileApi {
+  render(el: HTMLElement, opts: object): string;
+  reset(id: string): void;
+  remove(id: string): void;
+}
+
+/**
+ * Cloudflare Turnstile (Spam-Schutz), unsichtbar: Nur wenn Cloudflare
+ * unsicher ist, erscheint unten rechts ein Kasten. `hint` sagt dann, wozu.
+ */
+export function loadTurnstile(siteKey: string, hint: string) {
+  const box = el('div', { class: 'turnstile' });
+  document.body.append(box);
+  let widget: string | null = null;
+  let resolveToken: ((t: string) => void) | null = null;
+  let current: string | null = null;
+  const ready = new Promise<TurnstileApi>(resolve => {
+    (window as unknown as Record<string, unknown>).onTurnstileLoad = () => resolve((window as unknown as { turnstile: TurnstileApi }).turnstile);
+    const s = document.createElement('script');
+    s.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&onload=onTurnstileLoad';
+    s.async = true;
+    document.head.append(s);
+  });
+  ready.then(ts => {
+    widget = ts.render(box, {
+      sitekey: siteKey,
+      appearance: 'interaction-only',
+      callback: (t: string) => { current = t; resolveToken?.(t); },
+      // Nur wenn Cloudflare unsicher ist, erscheint ein Kasten zum Bestätigen.
+      'before-interactive-callback': () => toast(hint),
+      'expired-callback': () => { current = null; },
+    });
+  });
+  return {
+    async token(): Promise<string> {
+      if (current) return current;
+      return Promise.race([
+        new Promise<string>(r => (resolveToken = r)),
+        new Promise<string>((_, rej) => setTimeout(() => rej(new Error('timeout')), 30_000)),
+      ]);
+    },
+    reset() { current = null; ready.then(ts => widget && ts.reset(widget)); },
+    remove() { ready.then(ts => { if (widget) ts.remove(widget); box.remove(); }); },
+  };
+}
