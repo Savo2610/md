@@ -81,6 +81,19 @@ const ICON = {
   sent: '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M5 8.3l2 2 4-4.6"/></svg>',
 };
 
+/**
+ * Mehrzeiliges Feld so hoch wie sein Text (samt Rahmen, sonst rutscht der
+ * Text beim Tippen um ein paar Pixel). Das kurze Zurücksetzen der Höhe darf
+ * die Seite nicht verschieben: Scrollposition halten.
+ */
+function autoGrow(t: HTMLTextAreaElement) {
+  const y = window.scrollY;
+  t.style.height = 'auto';
+  const border = t.offsetHeight - t.clientHeight;
+  t.style.height = `${Math.max(t.scrollHeight + border, Number(t.dataset.grow) || 0)}px`;
+  if (window.scrollY !== y) window.scrollTo(0, y);
+}
+
 const ico = (svg: string, cls = 'pl-ico') => { const s = el('span', { class: cls }); s.innerHTML = svg; return s; };
 
 function iconButton(svg: string, label: string, onClick: (e: MouseEvent) => void, cls = ''): HTMLButtonElement {
@@ -348,6 +361,9 @@ export function mountForm(o: FormOptions): FormHandle {
     else parts.push(...fillView(meta, canEdit));
     root.classList.toggle('filling', fillActive);
     root.replaceChildren(...parts);
+    // Höhe gleich jetzt, nicht erst im nächsten Bild: sonst ist die Seite
+    // kurz niedriger und alles darunter springt.
+    for (const t of root.querySelectorAll<HTMLTextAreaElement>('textarea[data-grow]')) autoGrow(t);
     if (openPop && !openPop.anchor.isConnected) openPop.close();
 
     const want = focusNext ?? focusKey;
@@ -402,10 +418,9 @@ export function mountForm(o: FormOptions): FormHandle {
       : el('input', { type: 'text', ...attrs }) as HTMLInputElement;
     input.value = value;
     input.dataset.f = key;
-    const grow = () => { if (multiline) { input.style.height = 'auto'; input.style.height = `${input.scrollHeight}px`; } };
-    input.addEventListener('input', () => { grow(); change(() => write(input.value), TYPING); });
+    if (multiline) input.dataset.grow = '0';
+    input.addEventListener('input', () => { if (multiline) autoGrow(input as HTMLTextAreaElement); change(() => write(input.value), TYPING); });
     input.addEventListener('change', scheduleRender);
-    if (multiline) requestAnimationFrame(grow);
     return input;
   }
 
@@ -835,9 +850,8 @@ export function mountForm(o: FormOptions): FormHandle {
         const area = el('textarea', { class: 'fm-input fm-area', rows: '3', maxlength: '10000', 'aria-labelledby': `fm-l-${q.id}` }) as HTMLTextAreaElement;
         area.value = typeof v === 'string' ? v : '';
         area.dataset.f = fkey;
-        const grow = () => { area.style.height = 'auto'; area.style.height = `${Math.max(area.scrollHeight, 84)}px`; };
-        area.addEventListener('input', () => { grow(); setValue(q, area.value, false); });
-        requestAnimationFrame(grow);
+        area.dataset.grow = '84';
+        area.addEventListener('input', () => { autoGrow(area); setValue(q, area.value, false); });
         return area;
       }
       case 'select': {
