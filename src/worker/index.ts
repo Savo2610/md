@@ -80,7 +80,8 @@
 //
 // Weitere Domains: memos.veerka.mp → /memos, board.veerka.mp und wb.veerka.mp
 // → neues Board, pack.veerka.mp → Packliste, plan.veerka.mp → Dienstpläne,
-// forms.veerka.mp → Formulare (forms.veerka.mp/new legt eins an)
+// forms.veerka.mp → Formulare (forms.veerka.mp/new legt eins an),
+// feedback.veerka.mp → Skikurs-Feedback (früher GitHub Pages)
 // (dort antworten /mcp und /api/plans direkt).
 
 import { render } from '../shared/render';
@@ -124,6 +125,8 @@ export default {
     if (url.hostname === PLAN_HOST && path !== '/mcp' && !path.startsWith('/api/plans') && path !== '/llms.txt') {
       return redirect(path === '/' ? 'https://md.veerka.mp/plan' : `https://md.veerka.mp/plan${path}`);
     }
+    // Das alte Skikurs-Feedback (GitHub Pages mit Formspree) lebt jetzt als Formular.
+    if (url.hostname === 'feedback.veerka.mp') return redirect('https://forms.veerka.mp/skikurs-feedback');
     // Formulare genauso: forms.veerka.mp/<id> ist der kurze Link zum Ausfüllen.
     if (url.hostname === FORM_HOST && path !== '/mcp' && !path.startsWith('/api/forms') && path !== '/llms.txt') {
       return redirect(`https://md.veerka.mp/form${path === '/' ? '' : path}${url.search}`);
