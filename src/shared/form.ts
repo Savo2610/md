@@ -483,3 +483,77 @@ export function formMarkdown(doc: Y.Doc): string {
   }
   return lines.join('\n') + '\n';
 }
+
+// ── Änderungen für Agenten ──────────────────────────────────────────────────
+// Ganz oder gar nicht: Der Server probiert sie erst auf einer Kopie (doc.ts).
+// Listen (options, rows, cols) werden als Ganzes gesetzt: Stelle für Stelle
+// umbenannt, Neues angehängt, Überzähliges entfernt. So bleiben die IDs
+// stehen, und wer das Formular gerade offen hat, sieht nur die Änderung.
+
+export type FormOp = { op?: unknown; ref?: unknown; id?: unknown; after?: unknown } & QuestionInput & Partial<Record<'info' | 'thanks' | 'closed', unknown>>;
+
+function setItems(doc: Y.Doc, qid: string, key: 'options' | 'rows' | 'cols', labels: unknown) {
+  if (!Array.isArray(labels)) throw new Error(`"${key}" must be a list of strings.`);
+  const q = qmap(doc, qid)!;
+  const items = readItems(q, key);
+  const want = labels.slice(0, MAX_ITEMS).map(l => String(l ?? ''));
+  want.forEach((label, i) => {
+    if (items[i]) updateItem(doc, qid, key, items[i].id, label);
+    else addItem(doc, qid, key, label);
+  });
+  for (const it of items.slice(want.length)) removeItem(doc, qid, key, it.id);
+}
+
+/** Wendet die Operationen an. Liefert je Operation ein Ergebnis (bei add_question die neue ID). */
+export function applyFormOps(doc: Y.Doc, ops: FormOp[]): { ok: true; id?: string }[] {
+  if (!Array.isArray(ops)) throw new Error('"ops" must be a list.');
+  const refs = new Map<string, string>();
+  const qid = (v: unknown, field = 'id'): string => {
+    const s = typeof v === 'string' ? refs.get(v) ?? v : '';
+    if (!s || !qmap(doc, s)) throw new Error(`Unknown question "${String(v)}" in "${field}". Get ids with get_form.`);
+    return s;
+  };
+  return ops.map((o, i) => {
+    const at = `Operation ${i + 1} (${String(o?.op)}): `;
+    try {
+      switch (o?.op) {
+        case 'set_form':
+          setMeta(doc, { title: o.title, info: o.info, thanks: o.thanks, closed: o.closed });
+          return { ok: true };
+        case 'add_question': {
+          const after = o.after === undefined || o.after === null ? null : qid(o.after, 'after');
+          const id = addQuestion(doc, { ...o, options: undefined, rows: undefined, cols: undefined }, after);
+          if (!id) throw new Error(`Too many questions (max ${MAX_QUESTIONS}).`);
+          for (const key of ['options', 'rows', 'cols'] as const) if (o[key] !== undefined) setItems(doc, id, key, o[key]);
+          if (typeof o.ref === 'string' && o.ref) refs.set(o.ref, id);
+          return { ok: true, id };
+        }
+        case 'update_question': {
+          const id = qid(o.id);
+          updateQuestion(doc, id, { ...o, options: undefined, rows: undefined, cols: undefined });
+          for (const key of ['options', 'rows', 'cols'] as const) if (o[key] !== undefined) setItems(doc, id, key, o[key]);
+          return { ok: true, id };
+        }
+        case 'remove_question':
+          removeQuestion(doc, qid(o.id));
+          return { ok: true };
+        case 'move_question': {
+          const id = qid(o.id);
+          const after = o.after === undefined || o.after === null ? null : qid(o.after, 'after');
+          if (after === id) return { ok: true };
+          const rest = formQuestions(doc).filter(q => q.id !== id);
+          const i = after ? rest.findIndex(q => q.id === after) : -1;
+          const prev = i >= 0 ? rest[i].pos : null;
+          const next = rest[i + 1]?.pos ?? null;
+          const pos = prev === null ? (next === null ? 1 : next - 1) : next === null ? prev + 1 : (prev + next) / 2;
+          qmap(doc, id)!.set('pos', pos);
+          return { ok: true };
+        }
+        default:
+          throw new Error('unknown operation.');
+      }
+    } catch (e) {
+      throw new Error(at + (e instanceof Error ? e.message : String(e)));
+    }
+  });
+}

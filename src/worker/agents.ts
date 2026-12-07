@@ -160,7 +160,7 @@ The response has \`url\`, \`editUrl\` (reply with this one) and \`editKey\`. Rea
 
 Surveys, sign-up and feedback forms. Everyone with the link answers without an account; only the edit link shows the answers.
 
-MCP: the same server \`${origin}/mcp\` has \`create_form\`, \`get_form\`, \`get_form_responses\`.
+MCP: the same server \`${origin}/mcp\` has \`create_form\`, \`get_form\`, \`edit_form\`, \`get_form_responses\`.
 
 \`\`\`bash
 curl -s ${origin}/api/forms -H "Content-Type: application/json" -d '{
@@ -175,7 +175,7 @@ curl -s ${origin}/api/forms -H "Content-Type: application/json" -d '{
 }'
 \`\`\`
 
-Question types: \`text\`, \`long\`, \`choice\`, \`multi\`, \`select\`, \`scale\` (\`min\` 0 or 1, \`max\` up to 10, \`lo\`/\`hi\` labels), \`rating\` (\`max\` stars), \`grid\` (\`rows\`, \`cols\`), \`date\`, \`time\`, \`number\`, \`email\`, \`section\` (heading, no answer). Optional: \`note\`, \`required\`, \`other\` (choice/multi). The response has \`url\` (to answer), \`editUrl\` (reply with this one) and \`editKey\`. Read the questions with \`GET ${origin}/api/forms/<id>\`, the answers with \`GET ${origin}/api/forms/<id>/responses\` (header \`X-Edit-Key\`).
+Question types: \`text\`, \`long\`, \`choice\`, \`multi\`, \`select\`, \`scale\` (\`min\` 0 or 1, \`max\` up to 10, \`lo\`/\`hi\` labels), \`rating\` (\`max\` stars), \`grid\` (\`rows\`, \`cols\`), \`date\`, \`time\`, \`number\`, \`email\`, \`section\` (heading, no answer). Optional: \`note\`, \`required\`, \`other\` (choice/multi). The response has \`url\` (to answer), \`editUrl\` (reply with this one) and \`editKey\`. Read the questions with \`GET ${origin}/api/forms/<id>\`, change them with \`PATCH ${origin}/api/forms/<id>\` (header \`X-Edit-Key\`, \`{"ops": [...]}\` with \`set_form\`, \`add_question\`, \`update_question\`, \`move_question\`, \`remove_question\`, fields as in the MCP tool \`edit_form\`), the answers with \`GET ${origin}/api/forms/<id>/responses\` (header \`X-Edit-Key\`).
 
 ## Markdown
 

@@ -3,13 +3,14 @@
 //
 //   POST   /api/forms                          Formular anlegen ({ title, info, questions, to? })
 //   GET    /api/forms/<id>                     Aufbau als JSON (ohne Antworten, mit ihrer Anzahl)
+//   PATCH  /api/forms/<id>                     Aufbau ändern ({ ops: [...] }, X-Edit-Key oder Bearer API_KEY)
 //   POST   /api/forms/<id>/submit              Antwort absenden ({ answers: { <Frage-ID>: … }, token }),
 //                                               ohne Konto bzw. API-Schlüssel mit Turnstile-Token
 //   GET    /api/forms/<id>/responses           alle Antworten (X-Edit-Key oder Bearer API_KEY)
 //   POST   /api/forms/<id>/responses           Antworten übernehmen ({ responses: [{ at, answers }] }, X-Edit-Key)
 //   DELETE /api/forms/<id>/responses[/<rid>]   eine bzw. alle Antworten löschen (X-Edit-Key)
 //
-// Dazu die MCP-Werkzeuge create_form, get_form, get_form_responses (Server unter /mcp).
+// Dazu die MCP-Werkzeuge create_form, get_form, edit_form, get_form_responses (Server unter /mcp).
 
 import * as Y from 'yjs';
 import { buildForm, formMarkdown, QUESTION_TYPES, type FormSpec } from '../shared/form';
@@ -43,6 +44,15 @@ export async function formsApi(req: Request, env: Env, parts: string[], origin: 
     const state = await stub.formState();
     if (!state) return fail(404, 'Formular nicht gefunden.');
     return json({ id, url: formUrl(origin, id), ...state });
+  }
+
+  if (!parts[1] && method === 'PATCH') {
+    const key = req.headers.get('x-edit-key');
+    if (!(await isAdmin(req, env)) && !(key && (await stub.checkKey(key)))) return fail(401, 'Edit key is missing or wrong (header X-Edit-Key).');
+    const { ops } = await readJson<{ ops: unknown[] }>(req);
+    const r = await stub.formOps(JSON.stringify(ops ?? null));
+    if (!r.ok) return fail(r.status || 400, r.error || 'Ging nicht.');
+    return json({ id, url: formUrl(origin, id), results: r.results });
   }
 
   if (parts[1] === 'submit' && !parts[2] && method === 'POST') {
@@ -132,6 +142,14 @@ const QUESTION_SCHEMA = {
   required: ['type', 'title'],
 };
 
+export const FORM_OPS_DOC = `Operations (applied in order, all or nothing):
+- {"op":"set_form","title"?,"info"?,"thanks"?,"closed"?}  closed=true stops answers
+- {"op":"add_question", ...question fields as in create_form, "after"?, "ref"?}  after = id of the question to insert behind (default: at the end); returns the new id
+- {"op":"update_question","id", ...question fields to change}  "options", "rows", "cols" replace the whole list (renamed by position, extra ones removed)
+- {"op":"move_question","id","after"}  after = id of the question to follow, null = to the top
+- {"op":"remove_question","id"}
+A "ref" given to add_question can stand in for the id in later operations of the same call. Get ids with get_form.`;
+
 export const FORM_TOOLS = [
   {
     name: 'create_form',
@@ -152,6 +170,19 @@ export const FORM_TOOLS = [
     name: 'get_form',
     description: 'Read a form: its questions with ids and the number of answers so far.',
     inputSchema: { type: 'object', properties: { form: { type: 'string', description: 'Form id or URL' } }, required: ['form'] },
+  },
+  {
+    name: 'edit_form',
+    description: `Change a form. Needs the edit key (from create_form, or the part after #edit= of the edit link; passing the full edit link as "form" works too). People who have the form open see changes live. Answers are stored with the labels they had: renaming an option leaves older answers under the old label.\n\n${FORM_OPS_DOC}`,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        form: { type: 'string', description: 'Form id, URL or edit link' },
+        edit_key: { type: 'string' },
+        ops: { type: 'array', items: { type: 'object', properties: { op: { type: 'string' } }, required: ['op'] } },
+      },
+      required: ['form', 'ops'],
+    },
   },
   {
     name: 'get_form_responses',
@@ -183,6 +214,12 @@ export async function callFormTool(req: Request, env: Env, origin: string, name:
   }
   const editKey = typeof args.edit_key === 'string' && args.edit_key ? args.edit_key : key;
   if (!editKey || !(await stub.checkKey(editKey))) throw new Error('Edit key missing or wrong. It is in the edit link after #edit=.');
+  if (name === 'edit_form') {
+    const r = await stub.formOps(JSON.stringify(args.ops ?? null));
+    if (!r.ok) throw new Error(r.error);
+    return { id, url: formUrl(origin, id), results: r.results };
+  }
+  if (name !== 'get_form_responses') throw new Error(`Unknown tool "${name}".`);
   const list = await stub.formResponses();
   if (!list) throw new Error('Form not found.');
   return { id, url: formUrl(origin, id), responses: list };

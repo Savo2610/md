@@ -1263,6 +1263,17 @@ export function mountForm(o: FormOptions): FormHandle {
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   }
 
+  /** KI-Prompt mit dem Bearbeiten-Link; noch nicht angelegt: erst anlegen. */
+  async function openAi() {
+    if (!created) {
+      creating ??= o.ensureCreated();
+      if (!(await creating)) { creating = null; return; }
+      created = true;
+    }
+    const key = o.auth()['x-edit-key'];
+    aiPrompt('form', key ? { id: o.id, key, empty: !formQuestions(ydoc).length } : undefined);
+  }
+
   // ── Start ─────────────────────────────────────────────────────────────────
 
   render();
@@ -1294,12 +1305,12 @@ export function mountForm(o: FormOptions): FormHandle {
     },
     menuItems() {
       const items: MenuItem[] = [];
-      if (canEdit && !formQuestions(ydoc).length) items.push(['Mit KI erstellen', () => aiPrompt('form')]);
       if (canEdit && created) {
         const { closed } = formMeta(ydoc);
         items.push([closed ? 'Antworten wieder annehmen' : 'Keine Antworten mehr annehmen', () => change(() => setMeta(ydoc, { closed: !closed }))]);
         if (responses?.length) items.push(['Antworten als CSV', () => downloadCsv(formQuestions(ydoc).filter(q => isQuestion(q.type)))]);
       }
+      if (canEdit) items.push(['Mit KI bearbeiten', () => openAi()]);
       return items;
     },
     destroy() {
