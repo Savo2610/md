@@ -1848,6 +1848,8 @@ body.is-form #bar { background: var(--bg); backdrop-filter: none; -webkit-backdr
 .fm-scale-labels { display: grid; grid-template-columns: 1.6em 1fr; align-items: center; gap: 2px 8px; }
 .fm-scale-n { text-align: right; color: var(--muted); font-size: 14px; font-variant-numeric: tabular-nums; }
 .fm-rating-edit { display: flex; align-items: center; gap: 14px; }
+.fm-rating-labels { margin-top: 8px; }
+.fm-rating { display: inline-block; }
 .fm-stars-preview .fm-star { width: 22px; height: 22px; color: var(--faint); }
 .fm-fake { color: var(--faint); border-bottom: 1px dashed var(--faint); padding: 4px 0; max-width: 60%; font-size: 15px; }
 .fm-fake.long { max-width: none; padding-bottom: 28px; }

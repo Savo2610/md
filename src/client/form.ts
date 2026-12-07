@@ -16,7 +16,7 @@ import * as Y from 'yjs';
 import { Awareness } from 'y-protocols/awareness';
 import { IndexeddbPersistence } from 'y-indexeddb';
 import { Provider } from './provider';
-import { $, el, store, ask, recent, menu, ago, type MenuItem } from './ui';
+import { $, el, store, ask, recent, menu, ago, loadTurnstile, type MenuItem } from './ui';
 import { account, accountItems } from './account';
 import { toolMenu, NEW } from './nav';
 import {
@@ -25,6 +25,7 @@ import {
   type Answer, type FormItem, type FormResponse, type QType, type Question,
 } from '../shared/form';
 import type { EditorStatus, Peer } from './editor';
+import { aiPrompt } from './ai';
 
 export interface FormOptions {
   id: string;
@@ -40,6 +41,8 @@ export interface FormOptions {
   onNotice(n: { type: string; edit?: boolean; to?: string }): void;
   share(): void;
   toast(msg: string): void;
+  /** Turnstile beim Absenden (ohne Konto). */
+  siteKey?: string;
 }
 
 export interface FormHandle {
@@ -212,6 +215,9 @@ export function mountForm(o: FormOptions): FormHandle {
   let advanceTimer: ReturnType<typeof setTimeout> | null = null;
   /** Die Ausfüll-Ansicht ist gerade zu sehen (Tasten A, B, C …, Enter). */
   let fillActive = false;
+  /** Spam-Schutz, erst geladen, wenn jemand anfängt (nicht für Bearbeitende). */
+  let turnstile: ReturnType<typeof loadTurnstile> | null = null;
+  const protect = () => (turnstile ??= o.siteKey && !canEdit ? loadTurnstile(o.siteKey, 'Kurz unten rechts bestätigen, dann wird die Antwort gesendet.') : null);
   let others: Record<string, string> = {};
   try {
     const d = JSON.parse(store.get(draftKey) || 'null');
@@ -534,7 +540,12 @@ export function mountForm(o: FormOptions): FormHandle {
       s.addEventListener('change', () => change(() => updateQuestion(ydoc, q.id, { max: Number(s.value) })));
       const stars = el('div', { class: 'fm-stars fm-stars-preview', 'aria-hidden': 'true' });
       for (let v = 1; v <= q.max; v++) stars.append(ico(ICON.star, 'fm-star'));
-      body.append(el('div', { class: 'fm-rating-edit' }, stars, s));
+      body.append(el('div', { class: 'fm-rating-edit' }, stars, s), el('div', { class: 'fm-scale-labels fm-rating-labels' },
+        el('span', { class: 'fm-scale-n' }, '1'),
+        field(`${q.id}:lo`, q.lo, v => updateQuestion(ydoc, q.id, { lo: v }), { placeholder: 'Beschriftung (optional)', 'aria-label': 'Beschriftung für einen Stern', maxlength: '200' }),
+        el('span', { class: 'fm-scale-n' }, String(q.max)),
+        field(`${q.id}:hi`, q.hi, v => updateQuestion(ydoc, q.id, { hi: v }), { placeholder: 'Beschriftung (optional)', 'aria-label': `Beschriftung für ${q.max} Sterne`, maxlength: '200' }),
+      ));
     } else if (!isSection) {
       const hint: Partial<Record<QType, string>> = { text: 'Kurze Antwort', long: 'Längere Antwort', number: 'Zahl', email: 'name@beispiel.de', date: 'TT.MM.JJJJ', time: 'HH:MM' };
       body.append(el('div', { class: `fm-fake${q.type === 'long' ? ' long' : ''}` }, hint[q.type] || ''));
@@ -643,6 +654,7 @@ export function mountForm(o: FormOptions): FormHandle {
     if (to === step) return;
     dir = to > step ? 1 : -1;
     step = to;
+    if (step >= 0) protect();
     saveDraft();
     render();
     window.scrollTo(0, 0);
@@ -893,7 +905,8 @@ export function mountForm(o: FormOptions): FormHandle {
           b.addEventListener('click', () => { setValue(q, cur === x ? undefined : x); if (cur !== x) autoAdvance(); });
           row.append(b);
         }
-        return row;
+        if (!q.lo && !q.hi) return row;
+        return el('div', { class: 'fm-rating' }, row, el('div', { class: 'fm-scale-ends' }, el('span', {}, q.lo), el('span', {}, q.hi)));
       }
       case 'grid': {
         const cur = (v && typeof v === 'object' && !Array.isArray(v) ? v : {}) as Record<string, string>;
@@ -960,11 +973,15 @@ export function mountForm(o: FormOptions): FormHandle {
     sending = true;
     render();
     try {
+      const ts = protect();
+      const token = ts ? await ts.token().catch(() => '') : '';
       const res = await fetch(`/api/forms/${encodeURIComponent(o.id)}/submit`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ answers: raw }),
+        body: JSON.stringify({ answers: raw, token }),
       });
+      // Ein Token gilt nur einmal: für die nächste Antwort ein neues.
+      ts?.reset();
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         if (data.errors) { errors = data.errors; showFirstError(); }
@@ -1112,7 +1129,8 @@ export function mountForm(o: FormOptions): FormHandle {
       const order = q.type === 'rating' ? [...counts.keys()].reverse() : [...counts.keys()];
       for (const k of order) {
         const x = q.min + k;
-        const label = q.type === 'rating' ? '★'.repeat(x) : `${x}${x === q.min && q.lo ? ` · ${q.lo}` : x === q.max && q.hi ? ` · ${q.hi}` : ''}`;
+        const end = x === q.min && q.lo ? ` · ${q.lo}` : x === q.max && q.hi ? ` · ${q.hi}` : '';
+        const label = q.type === 'rating' ? `${'★'.repeat(x)}${end}` : `${x}${end}`;
         rows.append(statRow(label, counts[k], nums.length, counts[k] === max));
       }
       card.append(rows);
@@ -1262,6 +1280,7 @@ export function mountForm(o: FormOptions): FormHandle {
     },
     menuItems() {
       const items: MenuItem[] = [];
+      if (canEdit && !formQuestions(ydoc).length) items.push(['Mit KI erstellen', () => aiPrompt('form')]);
       if (canEdit && created) {
         const { closed } = formMeta(ydoc);
         items.push([closed ? 'Antworten wieder annehmen' : 'Keine Antworten mehr annehmen', () => change(() => setMeta(ydoc, { closed: !closed }))]);
@@ -1273,6 +1292,7 @@ export function mountForm(o: FormOptions): FormHandle {
       destroyed = true;
       openPop?.close();
       document.removeEventListener('keydown', onKey);
+      turnstile?.remove();
       if (advanceTimer) clearTimeout(advanceTimer);
       if (loadTimer) clearTimeout(loadTimer);
       provider?.disconnect();
@@ -1311,7 +1331,9 @@ export function startFormStart() {
     const own = list.filter(r => r.own), other = list.filter(r => !r.own);
     const newBtn = el('button', { type: 'button', class: 't boxed' }, NEW.form[0]);
     newBtn.addEventListener('click', NEW.form[1]);
-    main.replaceChildren(el('header', { class: 'pl-head' }, el('h1', { class: 'pl-title' }, 'Formulare'), el('div', { class: 'pl-start-actions' }, newBtn)));
+    const aiBtn = el('button', { type: 'button', class: 't' }, 'Mit KI erstellen');
+    aiBtn.addEventListener('click', () => aiPrompt('form'));
+    main.replaceChildren(el('header', { class: 'pl-head' }, el('h1', { class: 'pl-title' }, 'Formulare'), el('div', { class: 'pl-start-actions' }, aiBtn, newBtn)));
     const section = (title: string, items: typeof list) => {
       if (!items.length) return;
       main.append(el('h2', { class: 'pl-day' }, title));

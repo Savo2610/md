@@ -12,7 +12,7 @@ import type { PackHandle } from './pack';
 import type { PlanHandle } from './plan';
 import type { FormHandle } from './form';
 import { titleOf, slugify } from '../shared/title';
-import { $, el, dialog, toast, store, adminHeaders, isAdmin, setAccountAdmin, unlockDialog, unlock, recent, menu, ask, ownerKey, ownerHeaders, trashDaysLeft, docHref, type MenuItem } from './ui';
+import { $, el, dialog, toast, store, loadTurnstile, adminHeaders, isAdmin, setAccountAdmin, unlockDialog, unlock, recent, menu, ask, ownerKey, ownerHeaders, trashDaysLeft, docHref, type MenuItem } from './ui';
 import { tagsOf } from '../shared/tags';
 import { account, type User } from './account';
 import { spellcheckOn, startMode, rememberMode, writerName } from './settings';
@@ -450,6 +450,7 @@ function startDoc(boot: Boot, host?: HTMLElement): DocSession {
       ensureCreated: create,
       onStatus: s => { lastStatus = s; renderStatus(); },
       onTitle: t => { document.title = t || 'Formular'; },
+      siteKey: boot.siteKey,
       onNotice: n => {
         if (n.type === 'hello' && n.edit === false && mode !== 'view') {
           store.del(keyName);
@@ -511,7 +512,7 @@ function startDoc(boot: Boot, host?: HTMLElement): DocSession {
 
   // ── Anlegen (beim ersten Tippen) ──────────────────────────────────────────
 
-  const turnstile = boot.siteKey && !exists ? loadTurnstile(boot.siteKey) : null;
+  const turnstile = boot.siteKey && !exists ? loadTurnstile(boot.siteKey, 'Kurz unten rechts bestätigen, dann wird das Dokument gespeichert.') : null;
 
   let creating: Promise<boolean> | null = null;
 
@@ -1133,47 +1134,6 @@ function startTrashed(boot: Boot) {
 
 // ── Turnstile (unsichtbar, nur auf neuen Dokumenten) ────────────────────────
 
-interface TurnstileApi {
-  render(el: HTMLElement, opts: object): string;
-  reset(id: string): void;
-  remove(id: string): void;
-}
-
-function loadTurnstile(siteKey: string) {
-  const box = el('div', { class: 'turnstile' });
-  document.body.append(box);
-  let widget: string | null = null;
-  let resolveToken: ((t: string) => void) | null = null;
-  let current: string | null = null;
-  const ready = new Promise<TurnstileApi>(resolve => {
-    (window as unknown as Record<string, unknown>).onTurnstileLoad = () => resolve((window as unknown as { turnstile: TurnstileApi }).turnstile);
-    const s = document.createElement('script');
-    s.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&onload=onTurnstileLoad';
-    s.async = true;
-    document.head.append(s);
-  });
-  ready.then(ts => {
-    widget = ts.render(box, {
-      sitekey: siteKey,
-      appearance: 'interaction-only',
-      callback: (t: string) => { current = t; resolveToken?.(t); },
-      // Nur wenn Cloudflare unsicher ist, erscheint ein Kasten zum Bestätigen.
-      'before-interactive-callback': () => toast('Kurz unten rechts bestätigen, dann wird das Dokument gespeichert.'),
-      'expired-callback': () => { current = null; },
-    });
-  });
-  return {
-    async token(): Promise<string> {
-      if (current) return current;
-      return Promise.race([
-        new Promise<string>(r => (resolveToken = r)),
-        new Promise<string>((_, rej) => setTimeout(() => rej(new Error('timeout')), 30_000)),
-      ]);
-    },
-    reset() { current = null; ready.then(ts => widget && ts.reset(widget)); },
-    remove() { ready.then(ts => { if (widget) ts.remove(widget); box.remove(); }); },
-  };
-}
 
 // ── Start (am Ende, damit alle Konstanten oben schon stehen) ─────────────────
 

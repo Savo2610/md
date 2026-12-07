@@ -8,7 +8,7 @@
 //                choice/multi/select: options Y.Map<id, Y.Map> label, pos;
 //                                     other (Feld „Sonstiges“, nicht bei select)
 //                scale:  min (0|1), max (2–10), lo, hi (Beschriftung der Enden)
-//                rating: max (3–10 Sterne)
+//                rating: max (3–10 Sterne), lo, hi wie bei scale
 //                grid:   rows, cols wie options (eine Spalte pro Zeile)
 //
 // Die Antworten stehen NICHT im Yjs-Dokument (das bekommt jeder, der das
@@ -444,7 +444,7 @@ export function formJson(doc: Y.Doc) {
       id: q.id, type: q.type, title: q.title, note: q.note || undefined, required: q.required || undefined,
       ...(hasOptions(q.type) ? { options: shownItems(q.options).map(o => o.label), other: q.other || undefined } : {}),
       ...(q.type === 'scale' ? { min: q.min, max: q.max, lo: q.lo || undefined, hi: q.hi || undefined } : {}),
-      ...(q.type === 'rating' ? { max: q.max } : {}),
+      ...(q.type === 'rating' ? { max: q.max, lo: q.lo || undefined, hi: q.hi || undefined } : {}),
       ...(q.type === 'grid' ? { rows: shownItems(q.rows).map(o => o.label), cols: shownItems(q.cols).map(o => o.label) } : {}),
     })),
   };

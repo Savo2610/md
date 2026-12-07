@@ -57,7 +57,7 @@
 //   POST   /api/plans                Dienstplan anlegen (Agenten), GET/PATCH /api/plans/<id>,
 //                                    POST /api/plans/<id>/act eintragen/abstimmen (plans.ts)
 //   POST   /api/forms                Formular anlegen (Agenten), GET /api/forms/<id>,
-//                                    POST /api/forms/<id>/submit absenden, GET/DELETE
+//                                    POST /api/forms/<id>/submit absenden (Turnstile), GET/DELETE
 //                                    /api/forms/<id>/responses Antworten (X-Edit-Key, forms.ts)
 //
 // Konto (optional, Google-Login, siehe auth.ts; Cookie md_session):
@@ -270,7 +270,9 @@ async function docPage(req: Request, env: Env, ctx: ExecutionContext, id: string
   }
   const title = info.title || id;
   if (info.kind === 'board' || info.kind === 'pack' || info.kind === 'plan' || info.kind === 'form') {
-    return page(req, title, APP, { ...common, exists: true, kind: info.kind, ...keys, ...(planMe ? { planMe } : {}) }, 200, appHead);
+    // Formulare: Antworten ohne Konto gehen durch Turnstile.
+    const formKey = info.kind === 'form' && !user ? { siteKey: env.TURNSTILE_SITEKEY } : {};
+    return page(req, title, APP, { ...common, exists: true, kind: info.kind, ...keys, ...(planMe ? { planMe } : {}), ...formKey }, 200, appHead);
   }
   await ratesFor([info.markdown]);
   const { html } = render(info.markdown);

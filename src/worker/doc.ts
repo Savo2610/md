@@ -462,6 +462,34 @@ export class Doc extends DurableObject<Env> {
     }));
   }
 
+  /**
+   * Antworten von anderswo übernehmen (z. B. Formspree), mit ihrem Zeitpunkt.
+   * Geprüft wie beim Absenden, nur Pflichtfragen dürfen fehlen. Ganz oder gar
+   * nicht. Nur nach geprüftem Schlüssel aufrufen. `list`: JSON [{ at, answers }].
+   */
+  formImport(list: string): FormSubmitResult & { added?: number } {
+    if (!this.isForm()) return { ok: false, error: 'Formular nicht gefunden.', status: 404 };
+    let items: { at?: unknown; answers?: unknown }[] = [];
+    try { items = JSON.parse(list); } catch { /* leer */ }
+    if (!Array.isArray(items) || !items.length || items.length > 1000) return { ok: false, error: 'Erwartet { responses: [{ at, answers }] } mit 1 bis 1000 Einträgen.', status: 400 };
+    const qs = formQuestions(this.load()).map(q => ({ ...q, required: false }));
+    const rows: { at: number; answers: object }[] = [];
+    for (const [i, it] of items.entries()) {
+      const at = typeof it?.at === 'number' ? it.at : Date.parse(String(it?.at ?? ''));
+      if (!Number.isFinite(at) || at <= 0 || at > Date.now() + 86_400_000) return { ok: false, error: `Antwort ${i + 1}: Zeitpunkt fehlt oder stimmt nicht.`, status: 400 };
+      const r = checkAnswers(qs, (it?.answers ?? {}) as Record<string, unknown>);
+      if (Object.keys(r.errors).length) return { ok: false, error: `Antwort ${i + 1} passt nicht zum Formular.`, errors: r.errors, status: 400 };
+      if (Object.keys(r.answers).length) rows.push({ at, answers: r.answers });
+    }
+    this.responsesTable();
+    const count = this.sql.exec('SELECT COUNT(*) AS c, COALESCE(MAX(n), 0) AS m FROM responses').one();
+    if ((count.c as number) + rows.length > MAX_RESPONSES) return { ok: false, error: 'Zu viele Antworten.', status: 409 };
+    let n = count.m as number;
+    for (const row of rows.sort((a, b) => a.at - b.at)) this.sql.exec('INSERT INTO responses (id, n, at, data) VALUES (?, ?, ?, ?)', randomToken(9), ++n, row.at, JSON.stringify(row.answers));
+    this.notifyEditors({ type: 'responses', count: (count.c as number) + rows.length });
+    return { ok: true, added: rows.length };
+  }
+
   /** Eine Antwort löschen bzw. ohne `id` alle (nur nach geprüftem Schlüssel). */
   formDelete(id: string | null): boolean {
     if (!this.isForm()) return false;
