@@ -29,7 +29,11 @@
     { "pattern": "wb.veerka.mp", "custom_domain": true },
     { "pattern": "pack.veerka.mp", "custom_domain": true },
     { "pattern": "plan.veerka.mp", "custom_domain": true },
-    { "pattern": "forms.veerka.mp", "custom_domain": true }
+    { "pattern": "forms.veerka.mp", "custom_domain": true },
+    // feedback.veerka.mp war ein Skikurs-Feedback auf GitHub Pages
+    // (Savo2610/Skikurs-Feedback, Formspree). Der DNS-Eintrag läuft über
+    // Cloudflare, darum genügt eine Route: Der Worker leitet aufs Formular.
+    { "pattern": "feedback.veerka.mp/*", "zone_name": "veerka.mp" }
   ],
 
   // Doc: ein Objekt pro Dokument (Text als Yjs-Updates in SQLite, WebSockets
