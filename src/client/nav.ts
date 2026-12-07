@@ -10,6 +10,7 @@
 //
 // Die Übersicht (/home) filtert über ?art=md|board nach Art; Packlisten stehen dort nicht.
 
+import { aiPrompt } from './ai';
 import { el, recent, ago, docTags, docHref, toast, recentTitle, type MenuItem, type Recent } from './ui';
 import { accountItems } from './account';
 import { fineRow } from './settings';
@@ -52,10 +53,10 @@ function recentRow(r: Recent): HTMLElement {
 export function toolMenu(here: Tool, current = ''): MenuItem[] {
   const items: MenuItem[] = [];
 
-  if (here === 'md') items.push(NEW.md, ['Datei öffnen …', () => openAsNew()], ['Alle Dokumente', () => go('/home?art=md')]);
+  if (here === 'md') items.push(NEW.md, ['Mit KI erstellen', () => aiPrompt('md')], ['Datei öffnen …', () => openAsNew()], ['Alle Dokumente', () => go('/home?art=md')]);
   else if (here === 'board') items.push(NEW.board, ['Alle Boards', () => go('/home?art=board')]);
-  else if (here === 'pack') items.push(NEW.pack);
-  else if (here === 'plan') items.push(NEW.plan, ['Alle Dienstpläne', () => go('/plan')]);
+  else if (here === 'pack') items.push(NEW.pack, ['Mit KI erstellen', () => aiPrompt('pack')]);
+  else if (here === 'plan') items.push(NEW.plan, ['Mit KI erstellen', () => aiPrompt('plan')], ['Alle Dienstpläne', () => go('/plan')]);
   else if (here === 'home') items.push(NEW.md, NEW.board, ['Datei öffnen …', () => openAsNew()]);
 
   if (here === 'md' || here === 'board' || here === 'plan') {

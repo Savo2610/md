@@ -22,6 +22,7 @@ import {
   MAX_NEED, type PlanPoll, type PlanShift, type PlanTask, type Pick, type Signup, type TaskGroup,
 } from '../shared/plan';
 import type { EditorStatus, Peer } from './editor';
+import { aiPrompt } from './ai';
 
 export interface PlanOptions {
   id: string;
@@ -333,50 +334,6 @@ function popComment(anchor: HTMLElement, submit: (text: string) => void) {
   form.addEventListener('submit', e => { e.preventDefault(); send(); });
   area.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } });
   setTimeout(() => area.focus(), 20);
-}
-
-// ── Mit KI erstellen ────────────────────────────────────────────────────────
-
-/**
- * Prompt zum Kopieren für den eigenen KI-Assistenten: neuen Plan anlegen
- * (per MCP bzw. API), oder mit `edit` einen bestehenden ändern. Dann steht
- * der Planungs-Link drin (der gibt Bearbeitungsrechte, darum nur für Planer).
- */
-export function aiPrompt(edit?: { id: string; key: string; empty: boolean }) {
-  const live = location.hostname === 'md.veerka.mp';
-  const mcp = live ? 'https://plan.veerka.mp/mcp' : `${location.origin}/mcp`;
-  const guide = `${location.origin}/llms.txt`;
-  const link = edit && `${live ? `https://plan.veerka.mp/${encodeURIComponent(edit.id)}` : `${location.origin}/plan/${encodeURIComponent(edit.id)}`}#edit=${edit.key}`;
-  const text = edit
-    ? `Ändere für mich diesen Dienstplan auf md.veerka.mp:
-${link}
-
-- Mit MCP: Server ${mcp} (Streamable HTTP, ohne Anmeldung). Lies den Plan mit get_plan, ändere ihn mit edit_plan (der Link oben enthält den Schlüssel).
-- Ohne MCP: Anleitung unter ${guide}, Abschnitt „Shift plans“ (GET und PATCH ${location.origin}/api/plans/${encodeURIComponent(edit.id)}, Schlüssel im Header X-Edit-Key: ${edit.key}).
-
-Lass bestehende Eintragungen stehen, wenn ich nichts anderes sage. Sag mir danach kurz, was du geändert hast.
-
-${edit.empty ? 'Lege an' : 'Ändere'}: `
-    : `Lege für mich einen Dienstplan auf md.veerka.mp an.
-
-- Mit MCP: Server ${mcp} (Streamable HTTP, ohne Anmeldung), Werkzeug create_plan.
-- Ohne MCP: Anleitung unter ${guide}, Abschnitt „Shift plans“ (POST ${location.origin}/api/plans).
-
-Gib mir danach den Planungs-Link (editUrl) und den Link zum Eintragen (url).
-
-Der Plan: `;
-  const area = el('textarea', { class: 'pl-ai-text', rows: '12', spellcheck: 'false', 'aria-label': 'Prompt' }) as HTMLTextAreaElement;
-  area.value = text;
-  const copy = el('button', { type: 'button', class: 't boxed' }, 'Prompt kopieren');
-  const body = el('div', { class: 'pl-ai' }, area, el('div', { class: 'pl-ai-foot' }, copy));
-  dialog(edit && !edit.empty ? 'Mit KI bearbeiten' : 'Mit KI erstellen', body);
-  copy.addEventListener('click', async () => {
-    const ok = await navigator.clipboard.writeText(area.value).then(() => true, () => false);
-    if (!ok) { area.select(); return; }
-    copy.textContent = 'Kopiert';
-    setTimeout(() => (copy.textContent = 'Prompt kopieren'), 1500);
-  });
-  setTimeout(() => { area.focus(); area.setSelectionRange(area.value.length, area.value.length); }, 30);
 }
 
 export function mountPlan(o: PlanOptions): PlanHandle {
@@ -901,7 +858,10 @@ export function mountPlan(o: PlanOptions): PlanHandle {
       const id = last
         ? duplicateShift(ydoc, last.id, { title: last.title ? nextTitle(last.title) : '', ...following(last), note: '' })
         : addShift(ydoc, { title: 'Schicht 1', date: today(), need: 1 });
-      if (id) focusLater(`${id}:title`);
+      if (!id) return;
+      // Erste Schicht: gleich die Aufgabe (der Name „Schicht 1“ steht schon).
+      const first = !last && (planBlocks(ydoc).find(b => b.id === id) as PlanShift | undefined)?.tasks[0];
+      focusLater(first ? `${id}:${first.id}:name` : `${id}:title`);
     });
   }
 
@@ -1305,7 +1265,7 @@ export function mountPlan(o: PlanOptions): PlanHandle {
       popMenu(more, items);
     });
     card.append(el('div', { class: 'pl-edit-row' },
-      field(`${s.id}:title`, s.title, v => updateBlock(ydoc, s.id, { title: v }), { class: 'pl-h3-input', placeholder: 'Schicht', 'aria-label': 'Name der Schicht', maxlength: '120' }),
+      field(`${s.id}:title`, s.title, v => updateBlock(ydoc, s.id, { title: v }), { class: 'pl-h3-input', placeholder: 'Name der Schicht', 'aria-label': 'Name der Schicht', maxlength: '120' }),
       more,
     ));
     card.append(whenEditor(s));
@@ -1313,6 +1273,8 @@ export function mountPlan(o: PlanOptions): PlanHandle {
     if (note) card.append(note);
 
     const rows = el('div', { class: 'pl-tasks' });
+    // Spaltenköpfe: Was zu tun ist, und wie viele dafür gebraucht werden.
+    rows.append(el('div', { class: 'pl-tasks-head' }, el('span', {}, s.tasks.length === 1 ? 'Aufgabe' : 'Aufgaben'), el('span', { class: 'pl-tasks-need' }, 'Plätze'), el('span', { class: 'pl-icon-space' })));
     for (const t of s.tasks) {
       const list = byTask.get(`${s.id}|${t.id}`) || [];
       const k = s.tasks.indexOf(t);
@@ -1510,7 +1472,7 @@ export function mountPlan(o: PlanOptions): PlanHandle {
       created = true;
     }
     const key = o.auth()['x-edit-key'];
-    aiPrompt(key ? { id: o.id, key, empty } : undefined);
+    aiPrompt('plan', key ? { id: o.id, key, empty } : undefined);
   }
 
   // ── Drucken: Aushang auf einer Seite ──────────────────────────────────────
@@ -1796,7 +1758,7 @@ export function startPlanStart() {
     const newBtn = el('button', { type: 'button', class: 't boxed' }, NEW.plan[0]);
     newBtn.addEventListener('click', NEW.plan[1]);
     const aiBtn = el('button', { type: 'button', class: 't' }, 'Mit KI erstellen');
-    aiBtn.addEventListener('click', () => aiPrompt());
+    aiBtn.addEventListener('click', () => aiPrompt('plan'));
     main.replaceChildren(el('header', { class: 'pl-head' }, el('h1', { class: 'pl-title' }, 'Dienstpläne'), el('div', { class: 'pl-start-actions' }, aiBtn, newBtn)));
     const section = (title: string, items: typeof list) => {
       if (!items.length) return;

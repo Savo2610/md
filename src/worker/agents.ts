@@ -141,6 +141,21 @@ The response has \`url\` (for sign-ups), \`editUrl\` (reply with this one) and \
 - Read: \`GET ${origin}/api/plans/<id>\` (JSON with ids, sign-ups, votes) or \`${origin}/<id>.md\`
 - Change: \`PATCH ${origin}/api/plans/<id>\` with header \`X-Edit-Key\` and \`{"ops": [...]}\`. Operations: \`set_plan\`, \`add_shift\`, \`add_poll\`, \`update\`, \`duplicate_shift\`, \`remove\`, \`add_task\`, \`update_task\`, \`remove_task\`, \`add_option\`, \`update_option\`, \`remove_option\`, \`signup\`, \`unsign\` (fields as in the MCP tool \`edit_plan\`, e.g. \`{"op": "update_task", "shift": "<id>", "task": "<id>", "need": 3}\`).
 
+## Packing lists (Packliste)
+
+Lists for a trip or event: items sorted into categories, people tick off what they packed. \`personal\` items everyone packs for themselves, \`shared\` items the group needs \`qty\` of in total (then everyone sees who brings what). Mode and category are guessed when left out.
+
+MCP: the same server \`${origin}/mcp\` has \`create_pack\`, \`get_pack\`, \`edit_pack\`.
+
+\`\`\`bash
+curl -s ${origin}/api/packs -H "Content-Type: application/json" -d '{
+  "title": "Camping weekend",
+  "items": ["Sleeping bag", "Toothbrush", { "name": "Tent", "qty": 2, "mode": "shared" }, "3x Gas cartridge"]
+}'
+\`\`\`
+
+The response has \`url\`, \`editUrl\` (reply with this one) and \`editKey\`. Read with \`GET ${origin}/api/packs/<id>\`, change with \`PATCH ${origin}/api/packs/<id>\` (header \`X-Edit-Key\`, \`{"ops": [...]}\` with \`set_title\`, \`add_item\`, \`update_item\`, \`remove_item\`).
+
 ## Markdown
 
 GitHub Flavored Markdown (tables, task lists \`- [ ]\`), callouts \`:::info\` / \`:::success\` / \`:::warning\` / \`:::danger\` … \`:::\`, collapsible \`:::spoiler Title\`, math \`$…$\` and \`$$…$$\`, Mermaid (code block with language \`mermaid\`), \`[toc]\`, footnotes, \`==highlight==\`, \`{%youtube ID %}\`. Raw HTML is not rendered. The title is the first heading (or \`title:\` in front matter).

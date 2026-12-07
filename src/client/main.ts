@@ -3,6 +3,7 @@
 // Umbenennen und Freischalten dazu. Der Editor wird erst beim Bearbeiten
 // nachgeladen.
 
+import { aiPrompt } from './ai';
 import { enhance } from './enhance';
 import type { EditorHandle, EditorStatus } from './editor';
 import type { DocKind } from './ui';
@@ -763,6 +764,12 @@ function startDoc(boot: Boot, host?: HTMLElement): DocSession {
     if (isBoard && board && mode !== 'view' && board.peerCount()) items.push(['Alle zu mir holen', () => board!.summon()]);
     if (pack) items.push(...pack.menuItems());
     if (plan) items.push(...plan.menuItems());
+    // Dokumente und Packlisten: Prompt für den eigenen KI-Assistenten (Pläne haben ihn im eigenen Menü).
+    if (!isBoard && !isPlan) {
+      const kind = isPack ? 'pack' : 'md';
+      if (exists && editKey) { const key = editKey; items.push(['Mit KI bearbeiten', () => aiPrompt(kind, { id, key })]); }
+      else if (!exists) items.push(['Mit KI erstellen', () => aiPrompt(kind)]);
+    }
     if (isPack || isPlan) {
       // Kein Herunterladen: „Markdown kopieren“ und /<id>.md reichen (Pläne drucken über ihr eigenes Menü).
     } else if (isBoard) {

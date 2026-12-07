@@ -35,7 +35,7 @@ import * as decoding from 'lib0/decoding';
 import * as syncProtocol from 'y-protocols/sync';
 import { titleOf } from '../shared/render';
 import { boardMarkdown, MAX_ITEMS } from '../shared/board';
-import { packMarkdown, MAX_PACK_ITEMS } from '../shared/pack';
+import { applyPackOps, packJson, packMarkdown, MAX_PACK_ITEMS, type PackOp } from '../shared/pack';
 import { applyAction, applyOps, MAX_BLOCKS, planJson, planMarkdown, type PlanActionInput, type PlanOp } from '../shared/plan';
 import { isRandomId, randomDigits, randomKey, randomToken, timingSafeEqual } from './crypto';
 import { registry, type Env } from './env';
@@ -382,6 +382,28 @@ export class Doc extends DurableObject<Env> {
   planState(): ReturnType<typeof planJson> | null {
     if (!this.live() || this.kind() !== 'plan') return null;
     return planJson(this.load());
+  }
+
+  /** Packliste für Agenten: wie bei Plänen ganz oder gar nicht. */
+  packOps(opsJson: string): PlanResult {
+    const ops = JSON.parse(opsJson) as PackOp[];
+    if (!this.live() || this.kind() !== 'pack') return { ok: false, error: 'Packing list not found.', status: 404 };
+    const doc = this.load();
+    const trial = new Y.Doc();
+    Y.applyUpdate(trial, Y.encodeStateAsUpdate(doc));
+    try {
+      trial.transact(() => applyPackOps(trial, ops));
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err), status: 400 };
+    }
+    let results: PlanOpResult[] = [];
+    doc.transact(() => { results = applyPackOps(doc, ops) as PlanOpResult[]; }, 'api');
+    return { ok: true, results };
+  }
+
+  packState(): ReturnType<typeof packJson> | null {
+    if (!this.live() || this.kind() !== 'pack') return null;
+    return packJson(this.load());
   }
 
   // ── Umbenennen ────────────────────────────────────────────────────────────
