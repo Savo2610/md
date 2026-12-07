@@ -42,10 +42,10 @@ export type MemoOut = Memo & { html: string; docTitle?: string };
 
 /** Startdaten für den Browser (als JSON in <script id="boot">). */
 export interface Boot {
-  page: 'doc' | 'admin' | 'home' | 'memos' | 'packstart' | 'umzug' | 'planstart';
+  page: 'doc' | 'admin' | 'home' | 'memos' | 'packstart' | 'umzug' | 'planstart' | 'formstart';
   id?: string;
-  /** Whiteboard, Packliste bzw. Dienstplan statt Markdown. */
-  kind?: 'board' | 'pack' | 'plan';
+  /** Whiteboard, Packliste, Dienstplan bzw. Formular statt Markdown. */
+  kind?: 'board' | 'pack' | 'plan' | 'form';
   /** Dienstplan, angemeldet: eigene Kennung (pid) fürs Eintragen auf allen Geräten. */
   planMe?: string;
   exists?: boolean;

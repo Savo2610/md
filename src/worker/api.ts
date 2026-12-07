@@ -17,6 +17,7 @@ import { deleteAllMemoFiles, memosApi, queueAdminMemos } from './memos';
 import { accountBoot } from './pages';
 import { planOrigin, plansApi } from './plans';
 import { packsApi } from './packs';
+import { formsApi } from './forms';
 
 const ADMIN_TTL = 12 * 3600;
 const MAX_IMAGE = 6 * 1024 * 1024;
@@ -48,6 +49,7 @@ export async function api(req: Request, env: Env, url: URL, ctx: ExecutionContex
   if (parts[0] === 'docs') return docs(req, env, url, parts.slice(1));
   if (parts[0] === 'plans') return plansApi(req, env, parts.slice(1));
   if (parts[0] === 'packs') return packsApi(req, env, parts.slice(1), planOrigin(req));
+  if (parts[0] === 'forms') return formsApi(req, env, parts.slice(1), planOrigin(req));
   return fail(404, 'Unbekannt.');
 }
 
@@ -103,7 +105,7 @@ async function docs(req: Request, env: Env, url: URL, parts: string[]): Promise<
     const { markdown } = await readMarkdownBody(req);
     if (markdown.length > MAX_CHARS) return fail(413, 'Text zu lang.');
     const kind = (await stub.info()).kind;
-    if (kind && kind !== 'md') return fail(409, kind === 'plan' ? 'Dienstpläne lassen sich nicht als Markdown ersetzen. Änderungen: PATCH /api/plans/<id> (siehe /llms.txt).' : kind === 'pack' ? 'Packlisten lassen sich nicht als Markdown ersetzen.' : 'Boards lassen sich nicht als Markdown ersetzen.');
+    if (kind && kind !== 'md') return fail(409, kind === 'plan' ? 'Dienstpläne lassen sich nicht als Markdown ersetzen. Änderungen: PATCH /api/plans/<id> (siehe /llms.txt).' : kind === 'pack' ? 'Packlisten lassen sich nicht als Markdown ersetzen.' : kind === 'form' ? 'Formulare lassen sich nicht als Markdown ersetzen.' : 'Boards lassen sich nicht als Markdown ersetzen.');
     if (!(await stub.replace(markdown))) return fail(404, 'Dokument nicht gefunden.');
     return json({ id, url: docUrl(req, id) });
   }

@@ -146,7 +146,7 @@ export class Account extends DurableObject<Env> {
         textTags: Array.isArray(it.textTags) && newer ? cleanTags(it.textTags) : old?.textTags || [],
         ownerKey: typeof it.ownerKey === 'string' && it.ownerKey ? it.ownerKey.slice(0, 100) : old?.ownerKey ?? null,
         trashed: typeof it.trashed === 'number' && newer ? Math.max(0, it.trashed) : old?.trashed || 0,
-        kind: it.kind === 'board' || it.kind === 'pack' || it.kind === 'plan' ? it.kind : old?.kind || '',
+        kind: it.kind === 'board' || it.kind === 'pack' || it.kind === 'plan' || it.kind === 'form' ? it.kind : old?.kind || '',
       };
       this.write(next);
       if (!old) count++;
@@ -169,7 +169,7 @@ export class Account extends DurableObject<Env> {
 
   /** Art des Dokuments (vom Server beim Öffnen; ältere Einträge kennen sie nicht). */
   setKind(id: string, kind: string) {
-    this.sql.exec('UPDATE docs SET kind = ? WHERE id = ?', kind === 'board' || kind === 'pack' || kind === 'plan' ? kind : '', id);
+    this.sql.exec('UPDATE docs SET kind = ? WHERE id = ?', kind === 'board' || kind === 'pack' || kind === 'plan' || kind === 'form' ? kind : '', id);
   }
 
   /** Papierkorb-Stand eines eigenen Dokuments (vom Server beim Löschen/Wiederherstellen). */

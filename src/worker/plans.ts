@@ -22,6 +22,7 @@ import { AGENT_PER_IP } from './registry';
 import { INBOX, INBOX_NAME } from './agents';
 import { fail, ip, json, readJson } from './http';
 import { callPackTool, PACK_TOOLS } from './packs';
+import { callFormTool, FORM_HOST, FORM_TOOLS } from './forms';
 
 /** Eigene Adresse für Dienstpläne (leitet nach md.veerka.mp/plan weiter, nur /mcp antwortet direkt). */
 export const PLAN_HOST = 'plan.veerka.mp';
@@ -30,7 +31,7 @@ const CANONICAL = 'https://md.veerka.mp';
 /** Links zeigen auf md (dort liegen Schlüssel, Konto und App), auch wenn die Anfrage über die Plan-Adresse kam. */
 export function planOrigin(req: Request): string {
   const u = new URL(req.url);
-  return u.hostname === PLAN_HOST ? CANONICAL : u.origin;
+  return u.hostname === PLAN_HOST || u.hostname === FORM_HOST ? CANONICAL : u.origin;
 }
 /** Link zum Teilen: kurz über plan.veerka.mp/<id> (leitet nach md.veerka.mp/plan/<id> weiter, das #edit=… bleibt dabei erhalten). */
 export const planUrl = (origin: string, id: string) =>
@@ -211,7 +212,7 @@ const TOOLS = [
   },
 ];
 
-const INSTRUCTIONS = `md.veerka.mp for groups: shift plans (Dienstpläne: shifts and polls, people sign up without an account) and packing lists (Packlisten: who brings what). Always give your user the editUrl from create_plan or create_pack; with it they can change everything afterwards in the browser. Ask before using send_to_julian.`;
+const INSTRUCTIONS = `md.veerka.mp for groups: shift plans (Dienstpläne: shifts and polls, people sign up without an account), packing lists (Packlisten: who brings what) and forms (Formulare: surveys, sign-up and feedback forms, answered without an account). Always give your user the editUrl from create_plan, create_pack or create_form; with it they can change everything afterwards in the browser. Ask before using send_to_julian.`;
 
 interface RpcRequest { jsonrpc?: string; id?: string | number | null; method?: string; params?: Record<string, unknown> }
 
@@ -239,12 +240,12 @@ async function handleRpc(req: Request, env: Env, m: RpcRequest): Promise<object 
       return ok({
         protocolVersion: known.includes(wanted) ? wanted : known[1],
         capabilities: { tools: { listChanged: false } },
-        serverInfo: { name: 'md-dienstplan', title: 'Dienstpläne und Packlisten (md.veerka.mp)', version: '1.1.0' },
+        serverInfo: { name: 'md-dienstplan', title: 'Dienstpläne, Packlisten und Formulare (md.veerka.mp)', version: '1.2.0' },
         instructions: INSTRUCTIONS,
       });
     }
     case 'ping': return ok({});
-    case 'tools/list': return ok({ tools: [...TOOLS, ...PACK_TOOLS] });
+    case 'tools/list': return ok({ tools: [...TOOLS, ...PACK_TOOLS, ...FORM_TOOLS] });
     case 'tools/call': {
       const name = String(m.params?.name || '');
       const args = (m.params?.arguments || {}) as Record<string, unknown>;
@@ -270,6 +271,7 @@ function parsePlanRef(raw: unknown): { id: string | null; key: string | null } {
 async function callTool(req: Request, env: Env, name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {
   const origin = planOrigin(req);
   if (PACK_TOOLS.some(t => t.name === name)) return callPackTool(req, env, origin, name, args);
+  if (FORM_TOOLS.some(t => t.name === name)) return callFormTool(req, env, origin, name, args);
   if (name === 'create_plan') {
     const r = await createPlan(req, env, { ...(args as PlanSpec), to: args.send_to_julian === true ? INBOX : undefined }, origin);
     if ('error' in r) throw new Error(r.error);

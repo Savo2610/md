@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Aufmachen, schreiben, Link schicken.</strong><br>
-  Markdown-Dokumente, Whiteboards, Packlisten und Dienstpläne im Browser.<br>
+  Markdown-Dokumente, Whiteboards, Packlisten, Dienstpläne und Formulare im Browser.<br>
   Ohne Konto, ohne Installation, gemeinsam in Echtzeit.
 </p>
 
@@ -123,6 +123,18 @@ geben den Planungs-Link zurück, mit dem man danach im Browser weitermacht.
 Packlisten gehen genauso (`create_pack`, `get_pack`, `edit_pack` bzw.
 `/api/packs`). „Mit KI erstellen“ und „Mit KI bearbeiten“ in Dokumenten,
 Packlisten und Dienstplänen geben einen fertigen Prompt dafür zum Kopieren.
+
+## Formulare
+
+Umfragen, Anmeldungen und Feedback mit allen üblichen Fragen: kurze und
+lange Antworten, Zahl, E-Mail, eine oder mehrere Auswahlen (auch mit
+„Sonstiges“), Auswahlliste, Raster, Skala, Sterne, Datum und Uhrzeit, dazu
+Abschnitte. Ausgefüllt wird eine Frage nach der anderen, groß in der Mitte:
+Eine Auswahl führt von selbst weiter, A, B, C wählen, Enter geht weiter.
+Die Antworten sieht nur, wer den Bearbeiten-Link hat, als Übersicht mit
+Balken, einzeln oder als CSV. Geteilt wird kurz als `forms.veerka.mp/<id>`,
+`forms.veerka.mp/new` legt ein neues Formular an. Agenten legen Formulare mit `create_form` bzw.
+`POST /api/forms` an und lesen Antworten mit `get_form_responses`.
 
 ## Für KI-Agenten
 

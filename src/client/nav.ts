@@ -16,9 +16,9 @@ import { accountItems } from './account';
 import { fineRow } from './settings';
 import { openAsNew } from './importer';
 
-export type Tool = 'md' | 'board' | 'pack' | 'plan' | 'memos' | 'home';
+export type Tool = 'md' | 'board' | 'pack' | 'plan' | 'form' | 'memos' | 'home';
 
-const kindOf = (r: Recent): 'md' | 'board' | 'pack' | 'plan' => r.kind || 'md';
+const kindOf = (r: Recent): 'md' | 'board' | 'pack' | 'plan' | 'form' => r.kind || 'md';
 
 /** Neue Seite nur mit Verbindung (Spam-Schutz und Anlegen gehen über den Server). */
 function go(href: string, needsNet = false) {
@@ -26,11 +26,12 @@ function go(href: string, needsNet = false) {
   location.href = href;
 }
 
-export const NEW: Record<'md' | 'board' | 'pack' | 'plan', [string, () => void]> = {
+export const NEW: Record<'md' | 'board' | 'pack' | 'plan' | 'form', [string, () => void]> = {
   md: ['Neues Dokument', () => go('/', true)],
   board: ['Neues Board', () => go('/#board', true)],
   pack: ['Neue Packliste', () => go('/pack/new', true)],
   plan: ['Neuer Dienstplan', () => go('/plan/new', true)],
+  form: ['Neues Formular', () => go('/form/new', true)],
 };
 
 const TOOLS: [Tool, string, string][] = [
@@ -38,6 +39,7 @@ const TOOLS: [Tool, string, string][] = [
   ['board', 'Boards', '/home?art=board'],
   ['pack', 'Packlisten', '/pack'],
   ['plan', 'Dienstpläne', '/plan'],
+  ['form', 'Formulare', '/form'],
   ['memos', 'Memos', '/memos'],
 ];
 
@@ -57,9 +59,10 @@ export function toolMenu(here: Tool, current = ''): MenuItem[] {
   else if (here === 'board') items.push(NEW.board, ['Alle Boards', () => go('/home?art=board')]);
   else if (here === 'pack') items.push(NEW.pack, ['Mit KI erstellen', () => aiPrompt('pack')]);
   else if (here === 'plan') items.push(NEW.plan, ['Mit KI erstellen', () => aiPrompt('plan')], ['Alle Dienstpläne', () => go('/plan')]);
+  else if (here === 'form') items.push(NEW.form, ['Alle Formulare', () => go('/form')]);
   else if (here === 'home') items.push(NEW.md, NEW.board, ['Datei öffnen …', () => openAsNew()]);
 
-  if (here === 'md' || here === 'board' || here === 'plan') {
+  if (here === 'md' || here === 'board' || here === 'plan' || here === 'form') {
     const same = recent.list().filter(r => kindOf(r) === here && r.id !== current && !r.trashed).slice(0, 5);
     if (same.length) {
       items.push(el('div', { class: 'menu-label' }, 'Zuletzt geöffnet'));

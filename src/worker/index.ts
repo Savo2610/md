@@ -23,7 +23,10 @@
 //   /plan/<id>           Dienstplan (eigener Bereich wie /pack, eigene App);
 //                        /<id> eines Plans leitet hierher weiter
 //   /plan/new            neuer Dienstplan mit zufälliger ID
-//   /mcp                 MCP-Server für Agenten (Dienstpläne, plans.ts)
+//   /form                Formulare: eigene Formulare und „Neues Formular“
+//   /form/<id>           Formular (eigener Bereich wie /plan); /<id> leitet hierher weiter
+//   /form/new            neues Formular mit zufälliger ID
+//   /mcp                 MCP-Server für Agenten (Dienstpläne, Packlisten, Formulare, plans.ts)
 //   /i/<id>/<datei>      Bilder aus R2
 //   /m/<datei>           Memo-Anhang, nur fürs eigene Konto
 //   /datenschutz         Datenschutzerklärung
@@ -53,6 +56,9 @@
 //   GET    /api/pack/umzug           alte Packlisten des Kontos; POST zieht sie um
 //   POST   /api/plans                Dienstplan anlegen (Agenten), GET/PATCH /api/plans/<id>,
 //                                    POST /api/plans/<id>/act eintragen/abstimmen (plans.ts)
+//   POST   /api/forms                Formular anlegen (Agenten), GET /api/forms/<id>,
+//                                    POST /api/forms/<id>/submit absenden, GET/DELETE
+//                                    /api/forms/<id>/responses Antworten (X-Edit-Key, forms.ts)
 //
 // Konto (optional, Google-Login, siehe auth.ts; Cookie md_session):
 //   GET    /auth/login, /auth/callback, POST /auth/logout
@@ -73,7 +79,8 @@
 //   POST   /api/me/memos/<id>/doc    Memo als md-Dokument (verknüpft), liefert { doc, url }
 //
 // Weitere Domains: memos.veerka.mp → /memos, board.veerka.mp und wb.veerka.mp
-// → neues Board, pack.veerka.mp → Packliste, plan.veerka.mp → Dienstpläne
+// → neues Board, pack.veerka.mp → Packliste, plan.veerka.mp → Dienstpläne,
+// forms.veerka.mp → Formulare (forms.veerka.mp/new legt eins an)
 // (dort antworten /mcp und /api/plans direkt).
 
 import { render } from '../shared/render';
@@ -90,6 +97,7 @@ import { decodeURIComponentSafe, fail, moved, notFound, redirect, text } from '.
 import { memoFile, memosPage } from './memos';
 import { accountBoot, MD_APP, page, PACK_APP, PLAN_APP, privacyPage, rawMarkdown } from './pages';
 import { mcp, PLAN_HOST, userPid } from './plans';
+import { FORM_HOST } from './forms';
 
 export { Doc } from './doc';
 export { Registry } from './registry';
@@ -116,6 +124,10 @@ export default {
     if (url.hostname === PLAN_HOST && path !== '/mcp' && !path.startsWith('/api/plans') && path !== '/llms.txt') {
       return redirect(path === '/' ? 'https://md.veerka.mp/plan' : `https://md.veerka.mp/plan${path}`);
     }
+    // Formulare genauso: forms.veerka.mp/<id> ist der kurze Link zum Ausfüllen.
+    if (url.hostname === FORM_HOST && path !== '/mcp' && !path.startsWith('/api/forms') && path !== '/llms.txt') {
+      return redirect(`https://md.veerka.mp/form${path === '/' ? '' : path}${url.search}`);
+    }
 
     if (/^\/(assets|fonts|icons)\//.test(path) || STATIC_FILES.has(path)) return env.ASSETS.fetch(req);
     if (path === '/robots.txt') {
@@ -125,7 +137,7 @@ export default {
       // Trainings-Crawler sperrt Cloudflare (verwaltete robots.txt davor).
       return text('# Dokumente sind per noindex von Suchmaschinen ausgenommen.\n# KI-Agenten: https://md.veerka.mp/llms.txt\n', 200, { 'cache-control': 'public, max-age=86400' });
     }
-    if (path === '/llms.txt') return agentGuide(url.hostname === PLAN_HOST ? 'https://md.veerka.mp' : url.origin);
+    if (path === '/llms.txt') return agentGuide(url.hostname === PLAN_HOST || url.hostname === FORM_HOST ? 'https://md.veerka.mp' : url.origin);
     if (path === '/mcp') {
       try {
         return await mcp(req, env);
@@ -163,10 +175,12 @@ export default {
       case '/pack/new': return redirect(`/pack/${randomId()}`);
       case '/plan': return page(req, 'Dienstpläne', APP, { page: 'planstart', ...accountBoot(await currentUser(req, env), env) }, 200, PLAN_APP);
       case '/plan/new': return redirect(`/plan/${randomId()}`);
+      case '/form': return page(req, 'Formulare', APP, { page: 'formstart', ...accountBoot(await currentUser(req, env), env) });
+      case '/form/new': return redirect(`/form/${randomId()}`);
       case '/datenschutz': return privacyPage(req);
     }
 
-    const area = /^\/(pack|plan)\//.exec(path)?.[1] as Area | undefined;
+    const area = /^\/(pack|plan|form)\//.exec(path)?.[1] as Area | undefined;
     if (area) {
       const seg = path.slice(area.length + 2).replace(/\/+$/, '');
       const id = seg.includes('/') ? null : normalizeId(seg);
@@ -205,8 +219,8 @@ export default {
 /** Steht die ID schon so in der Adresse, wie normalizeId() sie liefert? */
 const isCanonical = (seg: string, id: string) => encodeURIComponent(id) === seg || decodeURIComponentSafe(seg) === id;
 
-/** Eigene Bereiche (eigene Apps): Packlisten unter /pack/, Dienstpläne unter /plan/. */
-type Area = 'pack' | 'plan';
+/** Eigene Bereiche: Packlisten unter /pack/, Dienstpläne unter /plan/, Formulare unter /form/. */
+type Area = 'pack' | 'plan' | 'form';
 
 /**
  * Seite eines Dokuments, Boards, einer Packliste oder eines Dienstplans.
@@ -218,7 +232,7 @@ async function docPage(req: Request, env: Env, ctx: ExecutionContext, id: string
   if (info.movedTo) return moved(info.movedTo, '');
   const search = new URL(req.url).search;
   if (area && info.exists && info.kind !== area) return redirect(`/${encodeURIComponent(id)}${search}`);
-  if (!area && (info.kind === 'pack' || info.kind === 'plan') && !info.trashed) return redirect(`/${info.kind}/${encodeURIComponent(id)}${search}`);
+  if (!area && (info.kind === 'pack' || info.kind === 'plan' || info.kind === 'form') && !info.trashed) return redirect(`/${info.kind}/${encodeURIComponent(id)}${search}`);
   const asPack = area === 'pack';
   const appHead = area === 'pack' ? PACK_APP : area === 'plan' ? PLAN_APP : MD_APP;
   const planMe = area === 'plan' && user ? await userPid(user, env) : undefined;
@@ -231,6 +245,7 @@ async function docPage(req: Request, env: Env, ctx: ExecutionContext, id: string
     const siteKey = user ? undefined : env.TURNSTILE_SITEKEY;
     if (asPack) return page(req, 'Packliste', APP, { ...common, exists: false, kind: 'pack', siteKey }, 200, PACK_APP);
     if (area === 'plan') return page(req, 'Neuer Dienstplan', APP, { ...common, exists: false, kind: 'plan', siteKey, planMe }, 200, PLAN_APP);
+    if (area === 'form') return page(req, 'Neues Formular', APP, { ...common, exists: false, kind: 'form', siteKey });
     const app = `<main id="app">${agentNote(new URL(req.url).origin)}</main>`;
     return page(req, 'Neues Dokument', app, { ...common, exists: false, siteKey });
   }
@@ -254,7 +269,7 @@ async function docPage(req: Request, env: Env, ctx: ExecutionContext, id: string
     return page(req, 'Gelöscht', APP, { ...common, exists: true, trashed: info.trashed, ownerKey: keys.ownerKey }, 410, appHead);
   }
   const title = info.title || id;
-  if (info.kind === 'board' || info.kind === 'pack' || info.kind === 'plan') {
+  if (info.kind === 'board' || info.kind === 'pack' || info.kind === 'plan' || info.kind === 'form') {
     return page(req, title, APP, { ...common, exists: true, kind: info.kind, ...keys, ...(planMe ? { planMe } : {}) }, 200, appHead);
   }
   await ratesFor([info.markdown]);

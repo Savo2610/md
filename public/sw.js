@@ -33,6 +33,7 @@ self.addEventListener('install', event => {
       await pages.add(new Request('/memos', { cache: 'no-store' }));
       await pages.add(new Request('/pack', { cache: 'no-store' }));
       await pages.add(new Request('/plan', { cache: 'no-store' }));
+      await pages.add(new Request('/form', { cache: 'no-store' }));
     } catch { /* offline installiert */ }
     await self.skipWaiting();
   })());
@@ -77,9 +78,9 @@ async function cacheFirst(req, name) {
 
 async function networkFirst(req) {
   const cache = await caches.open(PAGES);
-  // „/“, „/pack/new“ und „/plan/new“ legen jedes Mal ein neues Dokument an – das nicht speichern.
+  // „/“, „/pack/new“, „/plan/new“ und „/form/new“ legen jedes Mal ein neues Dokument an – das nicht speichern.
   const path = new URL(req.url).pathname;
-  const key = path === '/' || path === '/pack/new' || path === '/plan/new' ? null : req;
+  const key = path === '/' || path === '/pack/new' || path === '/plan/new' || path === '/form/new' ? null : req;
   try {
     const res = await fetch(req);
     // Nur echte Seiten merken (keine Weiterleitungen, keine Fehler).
@@ -91,7 +92,7 @@ async function networkFirst(req) {
     const hit = key && (await cache.match(key, { ignoreSearch: true }));
     if (hit) return hit;
     // Fallback passend zur App: Packlisten, Dienstpläne bzw. Memos statt der Übersicht.
-    const app = path.startsWith('/pack') ? '/pack' : path.startsWith('/plan') ? '/plan' : path.startsWith('/memos') ? '/memos' : '/home';
+    const app = path.startsWith('/pack') ? '/pack' : path.startsWith('/plan') ? '/plan' : path.startsWith('/form') ? '/form' : path.startsWith('/memos') ? '/memos' : '/home';
     const home = (await cache.match(app)) || (await cache.match('/home'));
     if (home) return home;
     return new Response('Offline – diese Seite wurde noch nie geöffnet.', { status: 503, headers: { 'content-type': 'text/plain; charset=utf-8' } });

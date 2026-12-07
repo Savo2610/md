@@ -10,6 +10,7 @@ import type { DocKind } from './ui';
 import type { BoardHandle } from './board';
 import type { PackHandle } from './pack';
 import type { PlanHandle } from './plan';
+import type { FormHandle } from './form';
 import { titleOf, slugify } from '../shared/title';
 import { $, el, dialog, toast, store, adminHeaders, isAdmin, setAccountAdmin, unlockDialog, unlock, recent, menu, ask, ownerKey, ownerHeaders, trashDaysLeft, docHref, type MenuItem } from './ui';
 import { tagsOf } from '../shared/tags';
@@ -19,10 +20,10 @@ import { openAsNew, takePending, dropZone, fileToMarkdown } from './importer';
 import { toolMenu, NEW } from './nav';
 
 export interface Boot {
-  page: 'doc' | 'admin' | 'home' | 'memos' | 'packstart' | 'umzug' | 'planstart';
+  page: 'doc' | 'admin' | 'home' | 'memos' | 'packstart' | 'umzug' | 'planstart' | 'formstart';
   build?: string;
   id?: string;
-  kind?: 'board' | 'pack' | 'plan';
+  kind?: 'board' | 'pack' | 'plan' | 'form';
   planMe?: string;
   exists?: boolean;
   siteKey?: string;
@@ -37,6 +38,8 @@ export interface Boot {
 
 /** Dienstpläne teilt man kurz als plan.veerka.mp/<id> (leitet hierher weiter, #edit=… bleibt erhalten). */
 const planLink = (id: string) => (location.hostname === 'md.veerka.mp' ? `https://plan.veerka.mp/${encodeURIComponent(id)}` : `${location.origin}/plan/${encodeURIComponent(id)}`);
+/** Formulare ebenso als forms.veerka.mp/<id>. */
+const formLink = (id: string) => (location.hostname === 'md.veerka.mp' ? `https://forms.veerka.mp/${encodeURIComponent(id)}` : `${location.origin}/form/${encodeURIComponent(id)}`);
 
 const boot: Boot = JSON.parse($('#boot')!.textContent || '{}');
 account.init(boot);
@@ -99,9 +102,12 @@ function startDoc(boot: Boot, host?: HTMLElement): DocSession {
   // Dienstplan: nur vom Server (neue Pläne entstehen unter /plan/<id>).
   const isPlan = !isBoard && !isPack && boot.kind === 'plan';
   if (isPlan) document.body.classList.add('is-plan');
-  /** Board, Packliste oder Dienstplan: eigene Oberfläche statt Editor und Ansicht. */
-  const isApp = isBoard || isPack || isPlan;
-  const kindHere: DocKind | undefined = isBoard ? 'board' : isPack ? 'pack' : isPlan ? 'plan' : undefined;
+  // Formular: ebenfalls nur vom Server (neue entstehen unter /form/<id>).
+  const isForm = !isBoard && !isPack && !isPlan && boot.kind === 'form';
+  if (isForm) document.body.classList.add('is-form');
+  /** Board, Packliste, Dienstplan oder Formular: eigene Oberfläche statt Editor und Ansicht. */
+  const isApp = isBoard || isPack || isPlan || isForm;
+  const kindHere: DocKind | undefined = isBoard ? 'board' : isPack ? 'pack' : isPlan ? 'plan' : isForm ? 'form' : undefined;
   // Neues Dokument mit Text aus dem Link: /#text=<Markdown, URL-kodiert>
   // (für Chat-Agenten, die nur Links ausgeben können, siehe /llms.txt).
   const textHash = /^#text=([\s\S]*)$/.exec(location.hash);
@@ -122,7 +128,8 @@ function startDoc(boot: Boot, host?: HTMLElement): DocSession {
   const boardHost = el('div', { class: 'board-host' });
   const packHost = host ?? el('div', { class: 'pack-host' });
   const planHost = el('div', { class: 'plan-host' });
-  if (!host) app.append(isBoard ? boardHost : isPack ? packHost : isPlan ? planHost : workspace);
+  const formHost = el('div', { class: 'form-host' });
+  if (!host) app.append(isBoard ? boardHost : isPack ? packHost : isPlan ? planHost : isForm ? formHost : workspace);
 
   /** #tags in der gerenderten Ansicht (vom Server). */
   const viewTags = () => [...article.querySelectorAll<HTMLElement>('.doc-tag')].map(s => s.dataset.tag || '').filter(Boolean)
@@ -163,13 +170,14 @@ function startDoc(boot: Boot, host?: HTMLElement): DocSession {
   let spellcheck = spellcheckOn();
   // Umgeschaltet in den Einstellungen.
   addEventListener('md:spellcheck', e => { spellcheck = (e as CustomEvent<boolean>).detail; editor?.setSpellcheck(spellcheck); }, sig);
-  addEventListener('md:name', () => { editor?.setName(writerName()); board?.setName(writerName()); pack?.setName(writerName()); plan?.setName(writerName()); }, sig);
+  addEventListener('md:name', () => { editor?.setName(writerName()); board?.setName(writerName()); pack?.setName(writerName()); plan?.setName(writerName()); form?.setName(writerName()); }, sig);
   let editor: EditorHandle | null = null;
   let board: BoardHandle | null = null;
   let pack: PackHandle | null = null;
   let plan: PlanHandle | null = null;
+  let form: FormHandle | null = null;
   /** Titel für Umbenennen, Papierkorb und „Zuletzt geöffnet“. */
-  const currentTitle = () => (board ? board.title() : pack ? pack.title() : plan ? plan.title() : editor ? titleOf(editor.text()) : document.title);
+  const currentTitle = () => (board ? board.title() : pack ? pack.title() : plan ? plan.title() : form ? form.title() : editor ? titleOf(editor.text()) : document.title);
   let editorLoading: Promise<EditorHandle> | null = null;
   let lastStatus: EditorStatus | null = null;
 
@@ -196,7 +204,7 @@ function startDoc(boot: Boot, host?: HTMLElement): DocSession {
       renderStatus();
       return;
     }
-    if (isPack || isPlan) {
+    if (isPack || isPlan || isForm) {
       if (!compactQuery.matches) right.append(button('Teilen', 'Links zum Teilen', share));
       right.append(button('⋯', 'Mehr', more, 't more'));
       renderStatus();
@@ -424,6 +432,45 @@ function startDoc(boot: Boot, host?: HTMLElement): DocSession {
     return plan;
   }
 
+  async function loadForm(): Promise<FormHandle> {
+    const m = await import('./form');
+    form = m.mountForm({
+      id,
+      parent: formHost,
+      exists,
+      editable: mode !== 'view',
+      name: writerName(),
+      wsUrl: () => {
+        const u = new URL(`/api/docs/${encodeURIComponent(id)}/ws`, location.href);
+        u.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+        if (editKey) u.searchParams.set('key', editKey);
+        return u.toString();
+      },
+      auth: (): Record<string, string> => (editKey ? { 'x-edit-key': editKey } : {}),
+      ensureCreated: create,
+      onStatus: s => { lastStatus = s; renderStatus(); },
+      onTitle: t => { document.title = t || 'Formular'; },
+      onNotice: n => {
+        if (n.type === 'hello' && n.edit === false && mode !== 'view') {
+          store.del(keyName);
+          editKey = null;
+          toast('Keine Berechtigung zum Bearbeiten. Mit dem Bearbeiten-Link oder dem Code freischalten.');
+          setMode('view', false);
+        } else if (n.type === 'limit') {
+          toast('Das Formular hat die Maximalgröße erreicht.');
+        } else if (n.type === 'moved' && n.to) {
+          followMove(n.to);
+        } else if (n.type === 'trashed' && !trashedHere) {
+          location.reload();
+        }
+      },
+      share,
+      toast,
+    });
+    renderBar();
+    return form;
+  }
+
   async function setMode(next: Mode, remember = true) {
     if (next !== 'view' && !canEdit()) return;
     if (isApp) {
@@ -432,6 +479,7 @@ function startDoc(boot: Boot, host?: HTMLElement): DocSession {
       board?.setEditable(mode !== 'view');
       pack?.setEditable(mode !== 'view');
       plan?.setEditable(mode !== 'view');
+      form?.setEditable(mode !== 'view');
       renderBar();
       return;
     }
@@ -482,7 +530,7 @@ function startDoc(boot: Boot, host?: HTMLElement): DocSession {
     const res = await fetch(`/api/docs/${encodeURIComponent(id)}/create`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(isBoard ? { token, kind: 'board' } : isPack ? { token, kind: 'pack' } : isPlan ? { token, kind: 'plan' } : { token }),
+      body: JSON.stringify(isBoard ? { token, kind: 'board' } : isPack ? { token, kind: 'pack' } : isPlan ? { token, kind: 'plan' } : isForm ? { token, kind: 'form' } : { token }),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
@@ -500,6 +548,7 @@ function startDoc(boot: Boot, host?: HTMLElement): DocSession {
     board?.markCreated();
     pack?.markCreated();
     plan?.markCreated();
+    form?.markCreated();
     recent.touch(id, '', true, undefined, kindHere);
     turnstile?.remove();
     renderBar();
@@ -548,7 +597,7 @@ function startDoc(boot: Boot, host?: HTMLElement): DocSession {
     const isRandom = /^[a-z0-9]{10}$/.test(id) && /\d/.test(id) && /[a-z]/.test(id);
     // Vorschlag: aus dem Titel (erste Überschrift bzw. erste Zeile) des Dokuments.
     const title = currentTitle();
-    const full = title === id || title === 'Neues Dokument' || title === 'Board' || title === 'Packliste' || title === 'Dienstplan' ? '' : slugify(title);
+    const full = title === id || title === 'Neues Dokument' || title === 'Board' || title === 'Packliste' || title === 'Dienstplan' || title === 'Formular' ? '' : slugify(title);
     const suggestion = full.length <= 60 ? full : full.slice(0, 60).replace(/-[^-]*$/, '');
     const input = el('input', { type: 'text', value: isRandom && suggestion ? suggestion : id, placeholder: 'meine-anleitung', spellcheck: 'false', autocapitalize: 'off', 'aria-label': 'Neue Adresse' }) as HTMLInputElement;
     const save = el('button', { type: 'submit', class: 't boxed' }, 'Ändern');
@@ -556,7 +605,7 @@ function startDoc(boot: Boot, host?: HTMLElement): DocSession {
     const err = el('p', { class: 'error' });
     const form = el('form', { class: 'field-row' },
       el('label', {}, 'Adresse'),
-      el('div', { class: 'field-line' }, el('div', { class: 'addr' }, el('span', { class: 'prefix' }, isPlan ? planLink('').replace(/^https?:\/\//, '') : `${location.host}${docHref('', kindHere)}`), input), save, back),
+      el('div', { class: 'field-line' }, el('div', { class: 'addr' }, el('span', { class: 'prefix' }, isPlan ? planLink('').replace(/^https?:\/\//, '') : isForm ? formLink('').replace(/^https?:\/\//, '') : `${location.host}${docHref('', kindHere)}`), input), save, back),
       el('p', { class: 'hint' }, `Buchstaben, Ziffern und Bindestriche. ${exists ? (isRandom ? 'Die bisherige Adresse leitet weiter.' : 'Die bisherige Adresse wird wieder frei; alte Links funktionieren dann nicht mehr.') : ''}`),
       err,
     );
@@ -577,7 +626,7 @@ function startDoc(boot: Boot, host?: HTMLElement): DocSession {
   // ── Teilen: Links und eigener Name ────────────────────────────────────────
 
   function share() {
-    const base = isPlan ? planLink(id) : `${location.origin}${docHref(id, kindHere)}`;
+    const base = isPlan ? planLink(id) : isForm ? formLink(id) : `${location.origin}${docHref(id, kindHere)}`;
     const body = el('div', { class: 'sheet' });
 
     const editHref = () => `${base}#edit=${editKey}`;
@@ -601,11 +650,11 @@ function startDoc(boot: Boot, host?: HTMLElement): DocSession {
       const btn = code.querySelector<HTMLButtonElement>('button');
       if (!code.hidden && !code.querySelector<HTMLInputElement>('input')!.value) btn?.click();
     });
-    const what = isPlan ? 'den Plan' : isPack ? 'die Packliste' : isBoard ? 'das Board' : 'das Dokument';
-    const rows: [string, string, string | Node][] = [['Zum Lesen', base, isPlan ? 'Eintragen und abstimmen, ohne Anmeldung.' : 'Öffnet die Ansicht. Bearbeiten ist damit nicht möglich.']];
+    const what = isPlan ? 'den Plan' : isPack ? 'die Packliste' : isBoard ? 'das Board' : isForm ? 'das Formular und die Antworten' : 'das Dokument';
+    const rows: [string, string, string | Node][] = [['Zum Lesen', base, isPlan ? 'Eintragen und abstimmen, ohne Anmeldung.' : isForm ? 'Ausfüllen ohne Anmeldung. Die Antworten sieht nur, wer bearbeiten darf.' : 'Öffnet die Ansicht. Bearbeiten ist damit nicht möglich.']];
     if (editKey || canEdit()) rows.push(['Zum Bearbeiten', editKey ? editHref() : '', el('span', {}, 'Wer diesen Link oder den ', codeToggle, ` hat, kann ${what} ändern.`)]);
     /** Beschriftung: beim Dienstplan heißen die Links nach dem, was man damit tut. */
-    const shown = (l: string) => (isPlan ? ({ 'Zum Lesen': 'Zum Eintragen', 'Zum Bearbeiten': 'Zum Planen' } as Record<string, string>)[l] ?? l : l);
+    const shown = (l: string) => (isPlan ? ({ 'Zum Lesen': 'Zum Eintragen', 'Zum Bearbeiten': 'Zum Planen' } as Record<string, string>)[l] ?? l : isForm && l === 'Zum Lesen' ? 'Zum Ausfüllen' : l);
     // /<id>.md auch bei Packlisten und Plänen (unter /pack/ bzw. /plan/ gibt es kein .md).
     if (exists) rows.push(['Als Markdown', `${location.origin}/${encodeURIComponent(id)}.md`, 'Reiner Text, z. B. für KI-Assistenten.']);
     rows.forEach(([label, url, hint], i) => {
@@ -661,7 +710,7 @@ function startDoc(boot: Boot, host?: HTMLElement): DocSession {
         body.append(code);
       }
     });
-    if (!exists) body.append(pendingHint = el('p', { class: 'hint' }, isBoard ? 'Das Board wird angelegt, sobald du etwas daraufsetzt oder den Bearbeiten-Link holst.' : isPack ? 'Die Packliste wird angelegt, sobald du etwas einträgst oder den Bearbeiten-Link holst.' : isPlan ? 'Der Plan wird angelegt, sobald du etwas einträgst oder den Planungs-Link holst.' : 'Das Dokument wird angelegt, sobald du etwas schreibst oder den Bearbeiten-Link holst.'));
+    if (!exists) body.append(pendingHint = el('p', { class: 'hint' }, isBoard ? 'Das Board wird angelegt, sobald du etwas daraufsetzt oder den Bearbeiten-Link holst.' : isPack ? 'Die Packliste wird angelegt, sobald du etwas einträgst oder den Bearbeiten-Link holst.' : isPlan ? 'Der Plan wird angelegt, sobald du etwas einträgst oder den Planungs-Link holst.' : isForm ? 'Das Formular wird angelegt, sobald du etwas einträgst oder den Bearbeiten-Link holst.' : 'Das Dokument wird angelegt, sobald du etwas schreibst oder den Bearbeiten-Link holst.'));
     dialog('Teilen', body);
   }
 
@@ -764,13 +813,14 @@ function startDoc(boot: Boot, host?: HTMLElement): DocSession {
     if (isBoard && board && mode !== 'view' && board.peerCount()) items.push(['Alle zu mir holen', () => board!.summon()]);
     if (pack) items.push(...pack.menuItems());
     if (plan) items.push(...plan.menuItems());
+    if (form) items.push(...form.menuItems());
     // Dokumente und Packlisten: Prompt für den eigenen KI-Assistenten (Pläne haben ihn im eigenen Menü).
-    if (!isBoard && !isPlan) {
+    if (!isBoard && !isPlan && !isForm) {
       const kind = isPack ? 'pack' : 'md';
       if (exists && editKey) { const key = editKey; items.push(['Mit KI bearbeiten', () => aiPrompt(kind, { id, key })]); }
       else if (!exists) items.push(['Mit KI erstellen', () => aiPrompt(kind)]);
     }
-    if (isPack || isPlan) {
+    if (isPack || isPlan || isForm) {
       // Kein Herunterladen: „Markdown kopieren“ und /<id>.md reichen (Pläne drucken über ihr eigenes Menü).
     } else if (isBoard) {
       items.push(['Als Dokument öffnen', () => { if (board) openAsNew(new File([board.markdown()], `${board.title() || 'Board'}.md`, { type: 'text/markdown' })); }]);
@@ -785,7 +835,7 @@ function startDoc(boot: Boot, host?: HTMLElement): DocSession {
       store.set(keyName, key);
       recent.touch(id, document.title, true, undefined, kindHere);
       enableTasks();
-      if (isApp) { setMode('edit', false); board?.reconnect(); pack?.reconnect(); plan?.reconnect(); }
+      if (isApp) { setMode('edit', false); board?.reconnect(); pack?.reconnect(); plan?.reconnect(); form?.reconnect(); }
       renderBar();
       toast('Freigeschaltet. Du kannst dieses Dokument jetzt bearbeiten.');
     };
@@ -881,7 +931,7 @@ function startDoc(boot: Boot, host?: HTMLElement): DocSession {
   /** In den Papierkorb (nur Ersteller oder Admin). */
   let trashedHere = false;
   async function trashDoc() {
-    const what = isPack ? 'Packliste' : isPlan ? 'Dienstplan' : isBoard ? 'Board' : 'Dokument';
+    const what = isPack ? 'Packliste' : isPlan ? 'Dienstplan' : isForm ? 'Formular' : isBoard ? 'Board' : 'Dokument';
     const [er, ihn] = isPack ? ['Sie', 'sie'] : isPlan ? ['Er', 'ihn'] : ['Es', 'es'];
     if (!(await ask(`${what} löschen?`, `${er} ist sofort für alle weg. 30 Tage lang kannst du ${ihn} auf der Übersicht im Papierkorb wiederherstellen.`, 'Löschen'))) return;
     // Vorher setzen: Der Server schließt gleich die Verbindung, das soll hier kein Neuladen auslösen.
@@ -893,7 +943,7 @@ function startDoc(boot: Boot, host?: HTMLElement): DocSession {
     // Ohne Zurück zum gelöschten weiter: Packliste → die anderen Packlisten
     // (bzw. eine neue, wenn es keine mehr gibt), Board → alle Boards,
     // Dokument → gleich weiterschreiben in einem neuen.
-    location.replace(isPack ? '/pack' : isPlan ? '/plan' : isBoard ? '/home?art=board' : '/');
+    location.replace(isPack ? '/pack' : isPlan ? '/plan' : isForm ? '/form' : isBoard ? '/home?art=board' : '/');
   }
 
   // ── Tastatur, Leiste beim Schreiben ausblenden ────────────────────────────
@@ -932,6 +982,7 @@ function startDoc(boot: Boot, host?: HTMLElement): DocSession {
     if (board && exists && !trashedHere) recent.touch(id, board.title(), !!editKey, tagsOf(board.markdown()), 'board');
     if (pack && exists && !trashedHere) recent.touch(id, pack.title() || 'Packliste', !!editKey, undefined, 'pack');
     if (plan && exists && !trashedHere) recent.touch(id, plan.title() || 'Dienstplan', !!editKey, undefined, 'plan');
+    if (form && exists && !trashedHere) recent.touch(id, form.title() || 'Formular', !!editKey, undefined, 'form');
   }, sig);
 
   // Aufgaben in der Ansicht abhaken, wenn man bearbeiten darf.
@@ -981,6 +1032,8 @@ function startDoc(boot: Boot, host?: HTMLElement): DocSession {
     loadPack();
   } else if (isPlan) {
     loadPlan();
+  } else if (isForm) {
+    loadForm();
   } else if (exists) {
     enableTasks();
     enhance(article, boot.katexCss);
@@ -1026,6 +1079,8 @@ function startDoc(boot: Boot, host?: HTMLElement): DocSession {
       pack = null;
       plan?.destroy();
       plan = null;
+      form?.destroy();
+      form = null;
       turnstile?.remove();
       bar.remove();
       document.querySelectorAll('dialog').forEach(d => d.close());
@@ -1132,6 +1187,8 @@ if (boot.page === 'admin') {
   import('./umzug').then(m => m.startPackStart());
 } else if (boot.page === 'planstart') {
   import('./plan').then(m => m.startPlanStart());
+} else if (boot.page === 'formstart') {
+  import('./form').then(m => m.startFormStart());
 } else if (boot.page === 'umzug') {
   import('./umzug').then(m => m.startUmzug(boot));
 } else if (boot.trashed) {

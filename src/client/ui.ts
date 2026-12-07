@@ -28,7 +28,7 @@ export const store = {
 // Dokumentliste im Konto: `dirty` heißt „noch nicht ans Konto geschickt“,
 // entfernte IDs warten in md:removed (siehe account.ts).
 
-export type DocKind = 'board' | 'pack' | 'plan';
+export type DocKind = 'board' | 'pack' | 'plan' | 'form';
 export interface Recent { id: string; title: string; at: number; own: boolean; tags?: string[]; textTags?: string[]; dirty?: boolean; trashed?: number; kind?: DocKind }
 
 /** Alle Tags eines Dokuments: eigene (Dialog) und #tags aus dem Text, ohne Doppelte. */
@@ -56,7 +56,7 @@ export function onKeyboardClose(cb: () => void): () => void {
 }
 
 /** Adresse eines Dokuments: Packlisten und Dienstpläne liegen im eigenen Bereich /pack/ bzw. /plan/ (eigene Apps). */
-export const docHref = (id: string, kind?: DocKind) => `${kind === 'pack' ? '/pack/' : kind === 'plan' ? '/plan/' : '/'}${encodeURIComponent(id)}`;
+export const docHref = (id: string, kind?: DocKind) => `${kind === 'pack' ? '/pack/' : kind === 'plan' ? '/plan/' : kind === 'form' ? '/form/' : '/'}${encodeURIComponent(id)}`;
 
 /** Angezeigter Name: unbenannte Boards heißen nicht alle „Board“, sondern nach ihrer Adresse. */
 export const recentTitle = (r: Recent) => (r.kind === 'board' && r.title === 'Board' ? '' : r.title) || r.id;
@@ -70,7 +70,9 @@ export function kindIcon(kind?: DocKind): SVGSVGElement {
   svg.setAttribute('aria-hidden', 'true');
   const path = document.createElementNS(ns, 'path');
   // Board: Fläche mit zwei Notizen; Packliste: Häkchen; Dienstplan: Kalender; Dokument: Blatt mit Zeilen.
-  path.setAttribute('d', kind === 'plan'
+  path.setAttribute('d', kind === 'form'
+    ? 'M3.5 1.5h9v13h-9z M5.5 4.5h5 M5.5 7.5h1 M8 7.5h2.5 M5.5 10.5h1 M8 10.5h2.5'
+    : kind === 'plan'
     ? 'M2.5 3.5h11v10h-11z M2.5 6.5h11 M5.5 2v3 M10.5 2v3 M5 9h2 M9 9h2 M5 11h2'
     : kind === 'board'
     ? 'M2.5 2.5h11v11h-11z M5 5h3v3H5z M9.5 8.5h2v2.5h-2z'

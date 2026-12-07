@@ -180,7 +180,7 @@ function adopt(docs: ServerDoc[]) {
     if (d.ownerKey && !store.get(`md:owner:${d.id}`)) store.set(`md:owner:${d.id}`, d.ownerKey);
     const mine = local.get(d.id);
     if (mine?.dirty) { next.push(mine); local.delete(d.id); continue; }
-    next.push({ id: d.id, title: d.title || mine?.title || '', at: Math.max(d.opened, mine?.at || 0), own: !!d.editKey || !!mine?.own, tags: d.tags, textTags: d.textTags || [], trashed: d.trashed || undefined, kind: d.kind === 'board' || d.kind === 'pack' ? d.kind : mine?.kind });
+    next.push({ id: d.id, title: d.title || mine?.title || '', at: Math.max(d.opened, mine?.at || 0), own: !!d.editKey || !!mine?.own, tags: d.tags, textTags: d.textTags || [], trashed: d.trashed || undefined, kind: d.kind === 'board' || d.kind === 'pack' || d.kind === 'plan' || d.kind === 'form' ? d.kind : mine?.kind });
     local.delete(d.id);
   }
   for (const r of local.values()) if (r.dirty) next.push(r);

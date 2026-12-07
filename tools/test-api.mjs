@@ -649,5 +649,55 @@ if (!LIVE && vars.DEV_LOGIN === '1') {
   await fetch(`${BASE}/api/docs/${packId}`, { method: 'DELETE', headers: API });
 }
 
+// ── Formulare ───────────────────────────────────────────────────────────────
+{
+  const formId = `form-test-${Date.now().toString(36)}`;
+  r = await fetch(`${BASE}/api/forms`, { method: 'POST', headers: { ...API, 'content-type': 'application/json' }, body: JSON.stringify({
+    id: formId, title: 'Testumfrage',
+    questions: [
+      { type: 'text', title: 'Name', required: true },
+      { type: 'choice', title: 'Farbe', options: ['Rot', 'Blau'], other: true },
+      { type: 'multi', title: 'Obst', options: ['Apfel', 'Birne'] },
+      { type: 'scale', title: 'Laune', min: 0, max: 10 },
+      { type: 'email', title: 'Mail' },
+      { type: 'grid', title: 'Raster', rows: ['A', 'B'], cols: ['x', 'y'], required: true },
+    ],
+  }) });
+  d = await j(r);
+  ok(r.status === 201 && d.url.endsWith(`/form/${formId}`) && d.editKey, 'POST /api/forms legt Formular an');
+  const formKey = d.editKey;
+  const form = await j(await fetch(`${BASE}/api/forms/${formId}`));
+  const q = Object.fromEntries(form.questions.map(x => [x.title, x.id]));
+  ok(form.questions.length === 6 && form.responses === 0 && form.questions[1].other === true, 'GET /api/forms/<id>: Fragen ohne Antworten');
+  const submit = answers => fetch(`${BASE}/api/forms/${formId}/submit`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ answers }) });
+  r = await submit({ [q.Farbe]: 'Rot' });
+  d = await j(r);
+  ok(r.status === 400 && d.errors[q.Name] && d.errors[q.Raster], 'Pflichtfragen fehlen → 400 mit Fehlern je Frage');
+  r = await submit({ [q.Name]: 'Ada', [q.Raster]: { A: 'x' } });
+  ok(r.status === 400 && (await j(r)).errors[q.Raster], 'Raster als Pflicht: jede Zeile');
+  r = await submit({ [q.Name]: 'Ada', [q.Mail]: 'kaputt', [q.Raster]: { A: 'x', B: 'y' } });
+  ok(r.status === 400 && (await j(r)).errors[q.Mail], 'Ungültige E-Mail → 400');
+  r = await submit({ [q.Name]: 'Ada', [q.Obst]: ['Kiwi'], [q.Raster]: { A: 'x', B: 'y' } });
+  ok(r.status === 400, 'Unbekannte Option ohne „Sonstiges“ → 400');
+  r = await submit({ [q.Name]: 'Ada', [q.Farbe]: 'Grün', [q.Obst]: ['Birne', 'Apfel'], [q.Laune]: 0, [q.Raster]: { A: 'x', B: 'y' }, fremd: 'weg' });
+  ok(r.ok && (await j(r)).n === 1, 'Gültige Antwort (mit „Sonstiges“, Skala ab 0) → n = 1');
+  r = await fetch(`${BASE}/api/forms/${formId}/responses`);
+  ok(r.status === 401, 'Antworten ohne Schlüssel → 401');
+  d = await j(await fetch(`${BASE}/api/forms/${formId}/responses`, { headers: { 'x-edit-key': formKey } }));
+  const a = d.responses[0]?.answers || {};
+  ok(d.responses.length === 1 && a[q.Farbe] === 'Grün' && a[q.Obst].join() === 'Apfel,Birne' && a[q.Laune] === 0 && !('fremd' in a), 'Antworten mit Schlüssel, gesäubert und geordnet');
+  ok(!(await (await fetch(`${BASE}/${formId}.md`)).text()).includes('Ada'), 'Markdown des Formulars enthält keine Antworten');
+  const rpc = body => fetch(`${BASE}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: JSON.stringify(body) }).then(x => x.json());
+  d = await rpc({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'get_form_responses', arguments: { form: `${BASE}/form/${formId}` } } });
+  ok(d.result.isError, 'MCP get_form_responses ohne Schlüssel → Fehler');
+  d = await rpc({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'get_form_responses', arguments: { form: `${BASE}/form/${formId}#edit=${formKey}` } } });
+  ok(!d.result.isError && d.result.structuredContent.responses.length === 1, 'MCP get_form_responses mit Bearbeiten-Link');
+  r = await fetch(`${BASE}/api/forms/${formId}/responses`, { method: 'DELETE', headers: { 'x-edit-key': formKey } });
+  ok(r.ok && (await j(await fetch(`${BASE}/api/forms/${formId}`))).responses === 0, 'Alle Antworten löschen');
+  r = await fetch(`${BASE}/api/docs/${formId}`, { method: 'PUT', headers: { ...API, 'content-type': 'text/markdown' }, body: 'x' });
+  ok(r.status === 409, 'Formular lässt sich nicht als Markdown ersetzen');
+  await fetch(`${BASE}/api/docs/${formId}`, { method: 'DELETE', headers: API });
+}
+
 console.log(failed ? `\n${failed} fehlgeschlagen` : '\nAlles grün');
 process.exit(failed ? 1 : 0);
