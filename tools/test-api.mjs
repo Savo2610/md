@@ -707,6 +707,26 @@ if (!LIVE && vars.DEV_LOGIN === '1') {
   ok(r.ok && (await j(await fetch(`${BASE}/api/forms/${formId}`))).responses === 0, 'Alle Antworten löschen');
   r = await fetch(`${BASE}/api/docs/${formId}`, { method: 'PUT', headers: { ...API, 'content-type': 'text/markdown' }, body: 'x' });
   ok(r.status === 409, 'Formular lässt sich nicht als Markdown ersetzen');
+  const patch = (ops, key = formKey) => fetch(`${BASE}/api/forms/${formId}`, { method: 'PATCH', headers: { 'content-type': 'application/json', ...(key ? { 'x-edit-key': key } : {}) }, body: JSON.stringify({ ops }) });
+  r = await patch([{ op: 'set_form', title: 'X' }], '');
+  ok(r.status === 401, 'PATCH Formular ohne Schlüssel → 401');
+  r = await patch([{ op: 'set_form', title: 'Geändert' }, { op: 'remove_question', id: 'gibtsnicht' }]);
+  ok(r.status === 400 && (await j(await fetch(`${BASE}/api/forms/${formId}`))).title === 'Testumfrage', 'PATCH Formular ganz oder gar nicht');
+  r = await patch([
+    { op: 'set_form', title: 'Geändert' },
+    { op: 'add_question', type: 'choice', title: 'Neu', options: ['A', 'B'], after: q.Name, ref: 'neu' },
+    { op: 'update_question', id: 'neu', options: ['A', 'C', 'D'], required: true },
+    { op: 'update_question', id: q.Raster, type: 'rating', max: 7 },
+    { op: 'move_question', id: q.Mail, after: null },
+    { op: 'remove_question', id: q.Obst },
+  ]);
+  d = await j(r);
+  const f2 = await j(await fetch(`${BASE}/api/forms/${formId}`));
+  const neu = f2.questions.find(x => x.title === 'Neu');
+  ok(r.ok && f2.title === 'Geändert' && f2.questions[0].id === q.Mail && f2.questions[2].id === neu.id && neu.options.join() === 'A,C,D' && neu.required
+    && f2.questions.find(x => x.id === q.Raster).type === 'rating' && !f2.questions.some(x => x.id === q.Obst) && d.results[1].id === neu.id, 'PATCH Formular: hinzufügen (ref, after), ändern, verschieben, entfernen');
+  d = await rpc({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'edit_form', arguments: { form: `${BASE}/form/${formId}#edit=${formKey}`, ops: [{ op: 'set_form', title: 'Per MCP' }] } } });
+  ok(!d.result.isError && (await j(await fetch(`${BASE}/api/forms/${formId}`))).title === 'Per MCP', 'MCP edit_form mit Bearbeiten-Link');
   await fetch(`${BASE}/api/docs/${formId}`, { method: 'DELETE', headers: API });
 }
 

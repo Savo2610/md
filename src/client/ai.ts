@@ -16,12 +16,24 @@ export function aiPrompt(kind: AiKind, edit?: AiEdit) {
   const id = edit ? encodeURIComponent(edit.id) : '';
   const link = !edit ? '' : kind === 'plan'
     ? `${live ? `https://plan.veerka.mp/${id}` : `${origin}/plan/${id}`}#edit=${edit.key}`
-    : `${origin}${kind === 'pack' ? '/pack' : ''}/${id}#edit=${edit.key}`;
+    : kind === 'form'
+      ? `${live ? `https://forms.veerka.mp/${id}` : `${origin}/form/${id}`}#edit=${edit.key}`
+      : `${origin}${kind === 'pack' ? '/pack' : ''}/${id}#edit=${edit.key}`;
   const tail = edit?.empty ? 'Lege an' : 'Ändere';
   let text: string;
   if (kind === 'form') {
-    // Formulare legt der Assistent nur neu an (ändern geht im Browser).
-    text = `Lege für mich ein Formular auf md.veerka.mp an (ausfüllen ohne Anmeldung, die Antworten sehe nur ich).
+    const formMcp = live ? 'https://forms.veerka.mp/mcp' : mcp;
+    text = edit
+      ? `${edit.empty ? 'Baue' : 'Ändere'} für mich dieses Formular auf md.veerka.mp:
+${link}
+
+- Mit MCP: Server ${formMcp} (Streamable HTTP, ohne Anmeldung). Lies es mit get_form, ändere es mit edit_form (der Link oben enthält den Schlüssel). Die Antworten liest du mit get_form_responses.
+- Ohne MCP: Anleitung unter ${guide}, Abschnitt „Forms“ (GET und PATCH ${origin}/api/forms/${id}, Schlüssel im Header X-Edit-Key: ${edit.key}).
+
+Wähle zu jeder Frage den passenden Typ (Auswahl, Skala, Sterne, Raster, Text …) und markiere nur wirklich nötige Fragen als Pflicht. ${edit.empty ? '' : 'Lass bestehende Fragen stehen, wenn ich nichts anderes sage. Antworten behalten die Beschriftung, die eine Option beim Absenden hatte: Benenne Optionen mit Antworten nur um, wenn ich das will. '}Sag mir danach kurz, was du geändert hast.
+
+${edit.empty ? 'Das Formular' : 'Ändere'}: `
+      : `Lege für mich ein Formular auf md.veerka.mp an (ausfüllen ohne Anmeldung, die Antworten sehe nur ich).
 
 - Mit MCP: Server ${live ? 'https://forms.veerka.mp/mcp' : mcp} (Streamable HTTP, ohne Anmeldung), Werkzeug create_form.
 - Ohne MCP: Anleitung unter ${guide}, Abschnitt „Forms“ (POST ${origin}/api/forms).

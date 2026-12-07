@@ -40,7 +40,7 @@ import { titleOf } from '../shared/render';
 import { boardMarkdown, MAX_ITEMS } from '../shared/board';
 import { applyPackOps, packJson, packMarkdown, MAX_PACK_ITEMS, type PackOp } from '../shared/pack';
 import { applyAction, applyOps, MAX_BLOCKS, planJson, planMarkdown, type PlanActionInput, type PlanOp } from '../shared/plan';
-import { checkAnswers, formJson, formMarkdown, formMeta, formQuestions, MAX_QUESTIONS, MAX_RESPONSES, type FormResponse } from '../shared/form';
+import { applyFormOps, checkAnswers, formJson, formMarkdown, formMeta, formQuestions, MAX_QUESTIONS, MAX_RESPONSES, type FormOp, type FormResponse } from '../shared/form';
 import { isRandomId, randomDigits, randomKey, randomToken, timingSafeEqual } from './crypto';
 import { registry, type Env } from './env';
 
@@ -499,6 +499,23 @@ export class Doc extends DurableObject<Env> {
     const c = this.sql.exec('SELECT COUNT(*) AS c FROM responses').one().c as number;
     this.notifyEditors({ type: 'responses', count: c });
     return true;
+  }
+
+  /** Aufbau ändern (Agenten). Erst auf einer Kopie probieren: ganz oder gar nicht. */
+  formOps(opsJson: string): PlanResult {
+    const ops = JSON.parse(opsJson) as FormOp[];
+    if (!this.isForm()) return { ok: false, error: 'Form not found.', status: 404 };
+    const doc = this.load();
+    const trial = new Y.Doc();
+    Y.applyUpdate(trial, Y.encodeStateAsUpdate(doc));
+    try {
+      trial.transact(() => applyFormOps(trial, ops));
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err), status: 400 };
+    }
+    let results: PlanOpResult[] = [];
+    doc.transact(() => { results = applyFormOps(doc, ops); }, 'api');
+    return { ok: true, results };
   }
 
   formState(): ReturnType<typeof formJson> & { responses: number } | null {
