@@ -92,7 +92,8 @@
   color-scheme: dark;
 }
 
-* { box-sizing: border-box; }
+* { box-sizing: border-box; scrollbar-width: thin; }
+:root { scrollbar-color: var(--faint) transparent; }
 html { -webkit-text-size-adjust: 100%; }
 body {
   margin: 0;
@@ -195,7 +196,6 @@ body[data-mode="split"] { --measure: 34rem; }
 .pane-editor { min-width: 0; height: 100dvh; overflow: hidden; }
 
 /* Editor-Feinheiten, die das Theme nicht abdeckt */
-.cm-editor .cm-scroller { scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
 /* Eingeklappte Link-Adresse: [Text]↗ – Klick oder Cursor in den Link zeigt sie. */
 .cm-linkfold { color: var(--markup); cursor: pointer; font-size: .85em; padding: 0 .1em; }
 .cm-linkfold:hover { color: var(--accent); }
@@ -1627,7 +1627,7 @@ body.is-plan #bar { background: var(--bg); backdrop-filter: none; -webkit-backdr
 .pl-tf-wrap .pl-tf-btn { width: 26px; height: 28px; }
 .pl-times {
   display: grid; width: 9.5rem; max-height: 15rem; overflow-y: auto; overscroll-behavior: contain;
-  margin: -4px; padding: 4px; scrollbar-width: thin;
+  margin: -4px; padding: 4px;
 }
 .pl-times button {
   display: flex; justify-content: space-between; gap: 10px; appearance: none; border: 0; background: none; text-align: left;
