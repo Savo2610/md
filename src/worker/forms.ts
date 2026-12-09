@@ -14,9 +14,9 @@
 
 import * as Y from 'yjs';
 import { buildForm, formMarkdown, QUESTION_TYPES, type FormSpec } from '../shared/form';
-import { canEditWith, isAdmin, normalizeId, turnstileOk } from './access';
+import { canEdit, canEditWith, isAdmin, normalizeId, turnstileOk } from './access';
 import { currentUser } from './auth';
-import { docStub, type Env } from './env';
+import { resolveDoc, type Env } from './env';
 import { INBOX, INBOX_NAME } from './agents';
 import { fail, ip, json, readJson } from './http';
 import { createForAgent, isProblem, type Created, type Problem } from './create';
@@ -28,9 +28,9 @@ export async function formsApi(req: Request, env: Env, parts: string[], origin: 
     const r = await createForm(req, env, await readJson<FormSpec & { to: string; id: string }>(req), origin);
     return isProblem(r) ? fail(r.status, r.error) : json(r, 201);
   }
-  const id = parts[0] ? normalizeId(parts[0]) : null;
-  if (!id) return fail(400, 'Invalid id.');
-  const stub = docStub(env, id);
+  const rawId = parts[0] ? normalizeId(parts[0]) : null;
+  if (!rawId) return fail(400, 'Invalid id.');
+  const { id, stub } = await resolveDoc(env, rawId);
 
   if (!parts[1] && method === 'GET') {
     const state = await stub.formState();
@@ -39,8 +39,7 @@ export async function formsApi(req: Request, env: Env, parts: string[], origin: 
   }
 
   if (!parts[1] && method === 'PATCH') {
-    const key = req.headers.get('x-edit-key');
-    if (!(await isAdmin(req, env)) && !(key && (await stub.checkKey(key)))) return fail(401, 'Edit key is missing or wrong (header X-Edit-Key).');
+    if (!(await canEdit(req, env, id))) return fail(401, 'Edit key is missing or wrong (header X-Edit-Key).');
     const { ops } = await readJson<{ ops: unknown[] }>(req);
     const r = await stub.formOps(JSON.stringify(ops ?? null));
     if (!r.ok) return fail(r.status || 400, r.error || 'Did not work.');
@@ -59,8 +58,7 @@ export async function formsApi(req: Request, env: Env, parts: string[], origin: 
   }
 
   if (parts[1] === 'responses' && !parts[3]) {
-    const key = req.headers.get('x-edit-key');
-    if (!(await isAdmin(req, env)) && !(key && (await stub.checkKey(key)))) return fail(401, 'Bearbeitungsschlüssel fehlt oder stimmt nicht (Header X-Edit-Key).');
+    if (!(await canEdit(req, env, id))) return fail(401, 'Bearbeitungsschlüssel fehlt oder stimmt nicht (Header X-Edit-Key).');
     if (method === 'GET' && !parts[2]) {
       const list = await stub.formResponses();
       if (!list) return fail(404, 'Formular nicht gefunden.');
@@ -177,9 +175,9 @@ export async function callFormTool(req: Request, env: Env, origin: string, name:
     if (isProblem(r)) throw new Error(r.error);
     return { ...r, reply: 'Give the user editUrl (to edit and see answers) and url (to share for answering).' };
   }
-  const { id, key } = parseRef(args.form);
-  if (!id) throw new Error('Unknown form. Pass the id or the link.');
-  const stub = docStub(env, id);
+  const { id: rawId, key } = parseRef(args.form);
+  if (!rawId) throw new Error('Unknown form. Pass the id or the link.');
+  const { id, stub } = await resolveDoc(env, rawId);
   if (name === 'get_form') {
     const state = await stub.formState();
     if (!state) throw new Error('Form not found.');

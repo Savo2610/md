@@ -8,7 +8,7 @@ import { INBOX_TAG } from './agents';
 import { clearSessionCookie, currentUser } from './auth';
 import type { AccountDoc } from './account';
 import { canEdit, isAdmin, isAdminUser, isOwner, normalizeId, turnstileOk } from './access';
-import { fail, ip, json, origin, readJson, sameOrigin } from './http';
+import { fail, ip, json, origin, readBytes, readJson, readText, sameOrigin } from './http';
 import { fxRates } from './fx';
 import { linkPreview } from './link-preview';
 import { deleteAllMemoFiles, memosApi, queueAdminMemos } from './memos';
@@ -61,6 +61,7 @@ async function docs(req: Request, env: Env, url: URL, parts: string[]): Promise<
   // POST /api/docs – Agent legt ein Dokument an (Regeln in create.ts und docs.ts).
   if (!parts.length && method === 'POST') {
     const body = await readMarkdownBody(req);
+    if (!body) return fail(413, 'Too long.');
     const r = await createDoc(req, env, origin(req), body);
     return isProblem(r) ? fail(r.status, r.error) : json(r, 201);
   }
@@ -84,8 +85,9 @@ async function docs(req: Request, env: Env, url: URL, parts: string[]): Promise<
 
   if (!action && method === 'PUT') {
     if (!(await canEdit(req, env, id))) return fail(401, 'Edit key is missing or wrong (header X-Edit-Key).');
-    const { markdown } = await readMarkdownBody(req);
-    if (markdown.length > MAX_CHARS) return fail(413, 'Too long.');
+    const body = await readMarkdownBody(req);
+    if (!body || body.markdown.length > MAX_CHARS) return fail(413, 'Too long.');
+    const { markdown } = body;
     const kind = (await stub.info()).kind;
     if (kind && kind !== 'md') return fail(409, kind === 'board' ? 'Boards cannot be replaced as Markdown.' : `This is not a Markdown document. Change it with PATCH /api/${kind}s/<id> (see /llms.txt).`);
     if (!(await stub.replace(markdown))) return fail(404, 'Document not found.');
@@ -106,6 +108,7 @@ async function docs(req: Request, env: Env, url: URL, parts: string[]): Promise<
 
   if (action === 'create' && method === 'POST') {
     const [admin, user, body] = await Promise.all([isAdmin(req, env), currentUser(req, env), readJson<{ token: string; kind: string }>(req)]);
+    if (user && !sameOrigin(req)) return fail(403, 'Fremde Herkunft.');
     if (!admin) {
       const { success } = await env.CREATE_LIMIT.limit({ key: user ? `u:${user.sub}` : ip(req) });
       if (!success) return fail(429, 'Zu viele neue Dokumente. Bitte kurz warten.');
@@ -149,13 +152,18 @@ async function docs(req: Request, env: Env, url: URL, parts: string[]): Promise<
     const type = (req.headers.get('content-type') || '').split(';')[0].trim();
     const ext = IMAGE_TYPES[type];
     if (!ext) return fail(415, 'Nur JPEG, PNG, WebP, GIF oder AVIF.');
-    if (Number(req.headers.get('content-length')) > MAX_IMAGE) return fail(413, 'Bild zu groß (max. 6 MB).');
-    const data = await req.arrayBuffer();
-    if (data.byteLength > MAX_IMAGE) return fail(413, 'Bild zu groß (max. 6 MB).');
+    const data = await readBytes(req, MAX_IMAGE);
+    if (!data) return fail(413, 'Bild zu groß (max. 6 MB).');
+    if (!data.byteLength) return fail(400, 'Leeres Bild.');
     const prefix = await stub.reserveImage(data.byteLength);
     if (!prefix) return fail(507, 'Speicher für Bilder in diesem Dokument ist voll (25 MB).');
     const file = `${randomToken(9)}.${ext}`;
-    await env.IMAGES.put(`${prefix}/${file}`, data, { httpMetadata: { contentType: type, cacheControl: 'public, max-age=31536000, immutable' } });
+    try {
+      await env.IMAGES.put(`${prefix}/${file}`, data, { httpMetadata: { contentType: type, cacheControl: 'public, max-age=31536000, immutable' } });
+    } catch (err) {
+      await stub.releaseImage(data.byteLength);
+      throw err;
+    }
     return json({ url: `/i/${encodeURIComponent(prefix)}/${file}` }, 201);
   }
 
@@ -167,7 +175,17 @@ async function docs(req: Request, env: Env, url: URL, parts: string[]): Promise<
     if (to === id) return json({ id });
     const data = await stub.moveData();
     if (!data) return fail(404, 'Dokument nicht gefunden.');
-    if (!(await docStub(env, to).create(to, '', data))) return fail(409, 'Diese Adresse ist schon vergeben.');
+    let created: string | null = null;
+    try {
+      created = await docStub(env, to).create(to, '', data);
+    } catch (err) {
+      await stub.cancelMove();
+      throw err;
+    }
+    if (!created) {
+      await stub.cancelMove();
+      return fail(409, 'Diese Adresse ist schon vergeben.');
+    }
     await stub.moveTo(to);
     const user = await currentUser(req, env);
     if (user) await accountStub(env, user.sub).rename(id, to);
@@ -199,17 +217,24 @@ async function docs(req: Request, env: Env, url: URL, parts: string[]): Promise<
   return fail(404, 'Unbekannt.');
 }
 
-async function readMarkdownBody(req: Request): Promise<{ markdown: string; id?: string; to?: string }> {
+/** Höchstgröße für Markdown-Anfragen in Bytes (4 Bytes/Zeichen UTF-8 + JSON-Rahmen). */
+const MAX_BODY_BYTES = MAX_CHARS * 4 + 4096;
+
+async function readMarkdownBody(req: Request): Promise<{ markdown: string; id?: string; to?: string } | null> {
   const query = new URL(req.url).searchParams;
+  const raw = await readText(req, MAX_BODY_BYTES);
+  if (raw === null) return null;
   if ((req.headers.get('content-type') || '').includes('application/json')) {
-    const body = await readJson<{ markdown: string; content: string; id: string; to: string }>(req);
+    let parsed: unknown = null;
+    try { parsed = JSON.parse(raw); } catch { /* leer */ }
+    const body = (parsed && typeof parsed === 'object' ? parsed : {}) as { markdown?: unknown; content?: unknown; id?: unknown; to?: unknown };
     return {
       markdown: String(body.markdown ?? body.content ?? ''),
       id: typeof body.id === 'string' ? body.id : undefined,
       to: typeof body.to === 'string' ? body.to.trim() || undefined : query.get('to') || undefined,
     };
   }
-  return { markdown: await req.text(), id: query.get('id') || undefined, to: query.get('to')?.trim() || undefined };
+  return { markdown: raw, id: query.get('id') || undefined, to: query.get('to')?.trim() || undefined };
 }
 
 // ── Konto: /api/me/… ────────────────────────────────────────────────────────

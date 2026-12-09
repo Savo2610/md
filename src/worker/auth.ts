@@ -15,7 +15,7 @@
 
 import { b64urlDecode, randomToken, readToken, sha256b64url, signToken } from './crypto';
 import { accountStub, type Env } from './env';
-import { json, redirect } from './http';
+import { fail, json, redirect, sameOrigin } from './http';
 
 export interface User {
   sub: string;
@@ -77,6 +77,7 @@ export async function auth(req: Request, env: Env, url: URL): Promise<Response> 
 
   if (action === 'logout') {
     if (req.method !== 'POST') return new Response('Methode nicht erlaubt', { status: 405 });
+    if (!sameOrigin(req)) return fail(403, 'Fremde Herkunft.');
     return json({ ok: true }, 200, { 'set-cookie': clearSessionCookie(req) });
   }
 

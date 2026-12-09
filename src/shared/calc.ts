@@ -168,6 +168,7 @@ function show(q: Q, seen: Disp[]): string {
   }
   if (q.kind === 'date') {
     const d = new Date(Math.round(q.n / 86400) * 86400000);
+    if (isNaN(d.getTime())) throw new Error('date');
     return `${DAYS[d.getUTCDay()]}, ${pad(d.getUTCDate())}.${pad(d.getUTCMonth() + 1)}.${d.getUTCFullYear()}`;
   }
   if (q.pct) return `${fmt(q.n * 100, 4)} %`;
@@ -218,9 +219,28 @@ function todayDays(): number {
   return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000;
 }
 
-function lex(src: string, vars: Map<string, Q>): Tok[] {
+/** Variablen nach erstem Wort indexiert (vermeidet O(V·W)-Scans bei langen Texten). */
+class Vars {
+  private map = new Map<string, Q>();
+  private byFirst = new Map<string, string[]>();
+  get(name: string) { return this.map.get(name); }
+  set(name: string, val: Q) {
+    if (!this.map.has(name)) {
+      const first = name.split(' ', 1)[0];
+      const list = this.byFirst.get(first) || [];
+      list.push(name);
+      list.sort((a, b) => b.length - a.length);
+      this.byFirst.set(first, list);
+    }
+    this.map.set(name, val);
+  }
+  match(low: string, src: string, i: number, first: string): string | undefined {
+    return this.byFirst.get(first)?.find(n => low.startsWith(n, i) && !/[\p{L}\p{N}_]/u.test(src[i + n.length] || ' '));
+  }
+}
+
+function lex(src: string, vars: Vars): Tok[] {
   const out: Tok[] = [];
-  const names = [...vars.keys()].sort((a, b) => b.length - a.length);
   const low = src.toLowerCase();
   let i = 0;
   while (i < src.length) {
@@ -246,10 +266,11 @@ function lex(src: string, vars: Map<string, Q>): Tok[] {
     if (c === ':' && i > 0 && /[\p{L}]/u.test(src[i - 1])) { out.push({ t: 'other', v: c, s: i, e: i + 1 }); i++; continue; }
     if (OPS[c]) { out.push({ t: 'op', v: OPS[c], s: i, e: i + 1 }); i++; continue; }
     if (/[\p{L}_π]/u.test(c)) {
-      const before = i ? src[i - 1] : ' ';
-      const name = /[\p{L}\p{N}_]/u.test(before) ? undefined : names.find(n => low.startsWith(n, i) && !/[\p{L}\p{N}_]/u.test(src[i + n.length] || ' '));
-      if (name) { out.push({ t: 'var', v: name, s: i, e: i + name.length }); i += name.length; continue; }
       m = /^[\p{L}_π][\p{L}\p{N}_²³]*/u.exec(rest)!;
+      const before = i ? src[i - 1] : ' ';
+      const first = m[0].replace(/[²³].*$/, '').toLowerCase();
+      const name = /[\p{L}\p{N}_]/u.test(before) ? undefined : vars.match(low, src, i, first);
+      if (name) { out.push({ t: 'var', v: name, s: i, e: i + name.length }); i += name.length; continue; }
       out.push({ t: 'word', v: m[0], s: i, e: i + m[0].length });
       i += m[0].length; continue;
     }
@@ -389,7 +410,7 @@ class Parser {
   seen: Disp[] = [];
   target: Disp | null = null;
   targetCur: string | null = null;
-  constructor(private toks: Tok[], private vars: Map<string, Q>) {}
+  constructor(private toks: Tok[], private vars: Vars) {}
 
   peek() { return this.toks[this.i]; }
   isOp(v: string) { const t = this.peek(); return !!t && t.t === 'op' && t.v === v; }
@@ -571,7 +592,7 @@ class Parser {
   }
 }
 
-function evaluate(src: string, vars: Map<string, Q>, strict: boolean): { q: Q; text: string } | null {
+function evaluate(src: string, vars: Vars, strict: boolean): { q: Q; text: string } | null {
   try {
     let toks = lex(src, vars);
     if (strict) {
@@ -596,7 +617,7 @@ function evaluate(src: string, vars: Map<string, Q>, strict: boolean): { q: Q; t
 }
 
 /** Wert einer Zeile ohne = für Summen: die letzte Zahl samt Einheit („Brot 2,50 €“). */
-function lineValue(src: string, vars: Map<string, Q>): Q | null {
+function lineValue(src: string, vars: Vars): Q | null {
   // „3 * 150 € = 450 €“: zählt der Wert hinter dem letzten =.
   const eq = src.lastIndexOf('=');
   if (eq >= 0 && src.slice(eq + 1).trim()) src = src.slice(eq + 1);
@@ -721,7 +742,7 @@ export function calc(src: string): CalcHit[] {
     lines.push({ kind: /#{1,6}\s/.test(pre) ? 'heading' : 'text', raw, body: maskCode(raw.slice(pre.length)), off: pre.length });
   }
 
-  const vars = new Map<string, Q>();
+  const vars = new Vars();
   const hits: CalcHit[] = [];
   const valueAt = (l: Line): Q | null => {
     if (l.value === undefined) l.value = lineValue(l.body, vars);
@@ -791,7 +812,7 @@ function evalShow(q: Q): string | null {
   try { return show(q, q.unit ? [q.unit] : []); } catch { return null; }
 }
 
-function table(lines: Line[], from: number, to: number, vars: Map<string, Q>, hits: CalcHit[]) {
+function table(lines: Line[], from: number, to: number, vars: Vars, hits: CalcHit[]) {
   if (to - from < 2 || !DELIM.test(lines[from + 1].raw.slice(lines[from + 1].off))) return;
   if (!lines.slice(from + 2, to + 1).some(l => l.raw.includes('='))) return;
   const rows: { cells: { text: string; s: number }[]; line: number }[] = [];

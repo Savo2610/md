@@ -9,24 +9,24 @@ const TTL = 6 * 3600 * 1000;
 
 let rates: Record<string, number> | null = null;
 let at = 0;
-let pending: Promise<Record<string, number> | null> | null = null;
 
-export function fxRates(): Promise<Record<string, number> | null> {
-  if (rates && Date.now() - at < TTL) return Promise.resolve(rates);
-  if (pending) return pending;
-  pending = fetch(ECB, { cf: { cacheTtl: 21600, cacheEverything: true } })
-    .then(r => (r.ok ? r.text() : Promise.reject(new Error(String(r.status)))))
-    .then(xml => {
-      const parsed = parseEcb(xml);
-      if (Object.keys(parsed).length < 5) throw new Error('Kurse unlesbar');
-      rates = parsed;
-      at = Date.now();
-      setRates(rates);
-      return rates;
-    })
-    .catch(err => { console.error('EZB-Kurse', err); return rates; })
-    .finally(() => { pending = null; });
-  return pending;
+// Kein geteiltes fetch-Promise über Requests hinweg (Workers isolieren I/O pro
+// Request); der Cloudflare-Cache (cacheTtl) fängt parallele Abrufe am Edge ab.
+export async function fxRates(timeoutMs = 4000): Promise<Record<string, number> | null> {
+  if (rates && Date.now() - at < TTL) return rates;
+  try {
+    const r = await fetch(ECB, { cf: { cacheTtl: 21600, cacheEverything: true }, signal: AbortSignal.timeout(timeoutMs) });
+    if (!r.ok) throw new Error(String(r.status));
+    const parsed = parseEcb(await r.text());
+    if (Object.keys(parsed).length < 5) throw new Error('Kurse unlesbar');
+    rates = parsed;
+    at = Date.now();
+    setRates(rates);
+    return rates;
+  } catch (err) {
+    console.error('EZB-Kurse', err);
+    return rates;
+  }
 }
 
 const CURRENCY = /[€$£¥]|\b(?:EUR|USD|CHF|GBP|JPY|Euro|Dollar|Franken)\b/;
@@ -35,5 +35,5 @@ const CURRENCY = /[€$£¥]|\b(?:EUR|USD|CHF|GBP|JPY|Euro|Dollar|Franken)\b/;
 export async function ratesFor(texts: string[]): Promise<void> {
   if (hasRates() && Date.now() - at < TTL) return;
   if (!texts.some(t => t.includes('=') && CURRENCY.test(t))) return;
-  await Promise.race([fxRates(), new Promise(r => setTimeout(r, 1500))]);
+  await fxRates(1500);
 }

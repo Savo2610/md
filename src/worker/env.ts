@@ -37,3 +37,15 @@ export interface Env {
 export const registry = (env: Env) => env.REGISTRY.get(env.REGISTRY.idFromName('main'));
 export const docStub = (env: Env, id: string) => env.DOC.get(env.DOC.idFromName(id));
 export const accountStub = (env: Env, sub: string) => env.ACCOUNT.get(env.ACCOUNT.idFromName(`g:${sub}`));
+
+/** Folgt einer Umbenennung (movedTo) einmal, damit API und MCP alte Links auflösen. */
+export async function resolveDoc(env: Env, id: string, touch = false) {
+  let stub = docStub(env, id);
+  let info = await stub.info(touch);
+  if (info.movedTo) {
+    id = info.movedTo;
+    stub = docStub(env, id);
+    info = await stub.info(touch);
+  }
+  return { id, stub, info };
+}

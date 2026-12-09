@@ -1236,8 +1236,8 @@ export function mountForm(o: FormOptions): FormHandle {
 
   function downloadCsv(qs: Question[]) {
     if (!responses?.length) return;
-    const cols: { head: string; get: (r: FormResponse) => string }[] = [
-      { head: 'Nr.', get: r => String(r.n) },
+    const cols: { head: string; get: (r: FormResponse) => string; numeric?: boolean }[] = [
+      { head: 'Nr.', get: r => String(r.n), numeric: true },
       { head: 'Zeitpunkt', get: r => fmtWhen(r.at) },
     ];
     for (const q of qs) {
@@ -1248,12 +1248,17 @@ export function mountForm(o: FormOptions): FormHandle {
           cols.push({ head: `${title} [${rl}]`, get: r => { const a = r.answers[q.id]; return a && typeof a === 'object' && !Array.isArray(a) ? (a as Record<string, string>)[rl] || '' : ''; } });
         }
       } else {
-        cols.push({ head: title, get: r => shownAnswer(q, r.answers[q.id]) });
+        cols.push({ head: title, get: r => shownAnswer(q, r.answers[q.id]), numeric: q.type === 'number' || q.type === 'scale' || q.type === 'rating' });
       }
     }
-    const cell = (s: string) => (/[";\n\r]/.test(s) || /^\s|\s$/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
+    // Excel-Formel-Schutz: fremde Antworten mit führendem =, +, -, @, Tab oder CR entschärfen.
+    const safe = (s: string, numeric = false) => (!numeric && /^[=+\-@\t\r]/.test(s) ? `'${s}` : s);
+    const cell = (s: string, numeric = false) => {
+      const v = safe(s, numeric);
+      return /[";\n\r]/.test(v) || /^\s|\s$/.test(v) ? `"${v.replace(/"/g, '""')}"` : v;
+    };
     // Semikolon und BOM: So öffnet Excel mit deutschen Einstellungen die Datei richtig.
-    const lines = [cols.map(c => cell(c.head)).join(';'), ...responses.map(r => cols.map(c => cell(c.get(r))).join(';'))];
+    const lines = [cols.map(c => cell(c.head)).join(';'), ...responses.map(r => cols.map(c => cell(c.get(r), c.numeric)).join(';'))];
     const blob = new Blob(['﻿' + lines.join('\r\n') + '\r\n'], { type: 'text/csv;charset=utf-8' });
     const name = (formMeta(ydoc).title.trim() || o.id).replace(/[^\p{L}\p{N} _-]/gu, '').trim().replace(/\s+/g, '-').toLowerCase() || 'formular';
     const a = el('a', { href: URL.createObjectURL(blob), download: `${name}-antworten.csv` });

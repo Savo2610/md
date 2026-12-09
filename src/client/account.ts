@@ -44,14 +44,14 @@ export const account = {
   async logout() {
     await push();
     await fetch('/auth/logout', { method: 'POST' }).catch(() => {});
-    forgetLocal();
+    await forgetLocal();
     location.reload();
   },
 
   async deleteAccount() {
     const res = await fetch('/api/me', { method: 'DELETE' });
     if (!res.ok) { toast('Löschen fehlgeschlagen.'); return; }
-    forgetLocal();
+    await forgetLocal();
     location.reload();
   },
 
@@ -202,13 +202,13 @@ function adopt(docs: ServerDoc[]) {
   recent.save(next);
 }
 
-/** Abmelden: Liste und Schlüssel von diesem Gerät nehmen (im Konto bleibt alles). */
-function forgetLocal() {
+/** Abmelden: Liste, Schlüssel und gecachte Seiten (enthalten Schlüssel/Memos) von diesem Gerät nehmen. */
+async function forgetLocal() {
   try {
     for (const k of Object.keys(localStorage)) {
       if (k.startsWith('md:key:') || k.startsWith('md:owner:') || ['md:recent', 'md:removed', 'md:memos:outbox', 'md:memos:draft', IMPORTED, LAST_SYNC].includes(k)) localStorage.removeItem(k);
     }
   } catch { /* egal */ }
-  // Gespeicherte Memos-Seite (Service Worker) gehört zum Konto.
-  self.caches?.open('md-pages').then(c => c.delete('/memos')).catch(() => {});
+  // Alle gecachten Seiten (Memos sowie Dokumentseiten mit Schlüsseln in #boot) vollständig leeren.
+  await self.caches?.delete('md-pages').catch(() => {});
 }

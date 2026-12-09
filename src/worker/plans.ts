@@ -16,8 +16,8 @@ import * as Y from 'yjs';
 import { buildPlan, planMarkdown, type PlanActionInput, type PlanOp, type PlanSpec } from '../shared/plan';
 import { randomId } from './crypto';
 import { currentUser, type User } from './auth';
-import { canEditWith, normalizeId } from './access';
-import { docStub, type Env } from './env';
+import { canEdit, canEditWith, normalizeId } from './access';
+import { resolveDoc, type Env } from './env';
 import { INBOX, INBOX_NAME } from './agents';
 import { fail, ip, json, readJson } from './http';
 import { createForAgent, isProblem, type Created, type Problem } from './create';
@@ -42,9 +42,9 @@ export async function plansApi(req: Request, env: Env, parts: string[]): Promise
     return isProblem(r) ? fail(r.status, r.error) : json(r, 201);
   }
 
-  const id = parts[0] ? normalizeId(parts[0]) : null;
-  if (!id) return fail(400, 'Invalid id.');
-  const stub = docStub(env, id);
+  const rawId = parts[0] ? normalizeId(parts[0]) : null;
+  if (!rawId) return fail(400, 'Invalid id.');
+  const { id, stub } = await resolveDoc(env, rawId);
 
   if (!parts[1] && method === 'GET') {
     const state = await stub.planState();
@@ -53,7 +53,7 @@ export async function plansApi(req: Request, env: Env, parts: string[]): Promise
   }
 
   if (!parts[1] && method === 'PATCH') {
-    if (!(await canEditWith(req, env, id, req.headers.get('x-edit-key')))) return fail(401, 'Edit key is missing or wrong (header X-Edit-Key).');
+    if (!(await canEdit(req, env, id))) return fail(401, 'Edit key is missing or wrong (header X-Edit-Key).');
     const { ops } = await readJson<{ ops: PlanOp[] }>(req);
     const r = await stub.planOps(JSON.stringify(ops ?? null));
     if (!r.ok) return fail(r.status || 400, r.error || 'Did not work.');
@@ -183,9 +183,9 @@ export async function callPlanTool(req: Request, env: Env, origin: string, name:
     if (isProblem(r)) throw new Error(r.error);
     return { ...r, reply: 'Give the user editUrl (to edit) and url (to share for sign-ups).' };
   }
-  const { id, key } = parseRef(args.plan);
-  if (!id) throw new Error('Unknown plan. Pass the id or the link.');
-  const stub = docStub(env, id);
+  const { id: rawId, key } = parseRef(args.plan);
+  if (!rawId) throw new Error('Unknown plan. Pass the id or the link.');
+  const { id, stub } = await resolveDoc(env, rawId);
   if (name === 'get_plan') {
     const state = await stub.planState();
     if (!state) throw new Error('Plan not found.');

@@ -345,6 +345,20 @@ interface TurnstileApi {
   remove(id: string): void;
 }
 
+let turnstileReady: Promise<TurnstileApi> | null = null;
+function loadTurnstileApi(): Promise<TurnstileApi> {
+  const existing = (window as unknown as { turnstile?: TurnstileApi }).turnstile;
+  if (existing) return Promise.resolve(existing);
+  turnstileReady ??= new Promise<TurnstileApi>(resolve => {
+    (window as unknown as Record<string, unknown>).onTurnstileLoad = () => resolve((window as unknown as { turnstile: TurnstileApi }).turnstile);
+    const s = document.createElement('script');
+    s.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&onload=onTurnstileLoad';
+    s.async = true;
+    document.head.append(s);
+  });
+  return turnstileReady;
+}
+
 /**
  * Cloudflare Turnstile (Spam-Schutz), unsichtbar: Nur wenn Cloudflare
  * unsicher ist, erscheint unten rechts ein Kasten. `hint` sagt dann, wozu.
@@ -355,13 +369,7 @@ export function loadTurnstile(siteKey: string, hint: string) {
   let widget: string | null = null;
   let resolveToken: ((t: string) => void) | null = null;
   let current: string | null = null;
-  const ready = new Promise<TurnstileApi>(resolve => {
-    (window as unknown as Record<string, unknown>).onTurnstileLoad = () => resolve((window as unknown as { turnstile: TurnstileApi }).turnstile);
-    const s = document.createElement('script');
-    s.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&onload=onTurnstileLoad';
-    s.async = true;
-    document.head.append(s);
-  });
+  const ready = loadTurnstileApi();
   ready.then(ts => {
     widget = ts.render(box, {
       sitekey: siteKey,

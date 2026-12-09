@@ -4,7 +4,7 @@
 
 import { MAX_CHARS } from './doc';
 import { canEditWith } from './access';
-import { docStub, type Env } from './env';
+import { resolveDoc, type Env } from './env';
 import { INBOX, INBOX_NAME } from './agents';
 import { createForAgent, isProblem, type Created, type Problem } from './create';
 import { parseRef, urlOf } from './links';
@@ -76,10 +76,7 @@ export async function callDocTool(req: Request, env: Env, origin: string, name: 
 
   const ref = parseRef(args.doc);
   if (!ref.id) throw new Error('Unknown document. Pass the id or the link.');
-  let id = ref.id;
-  let info = await docStub(env, id).info(true);
-  // Umbenannt: einmal der neuen Adresse folgen.
-  if (info.movedTo) { id = info.movedTo; info = await docStub(env, id).info(true); }
+  const { id, stub, info } = await resolveDoc(env, ref.id, true);
   if (!info.exists) throw new Error('Not found.');
   if (info.trashed) throw new Error('This was deleted.');
   const kind = info.kind || 'md';
@@ -91,7 +88,6 @@ export async function callDocTool(req: Request, env: Env, origin: string, name: 
   }
 
   if (name !== 'edit_doc') throw new Error(`Unknown tool "${name}".`);
-  const stub = docStub(env, id);
   const editKey = typeof args.edit_key === 'string' && args.edit_key ? args.edit_key : ref.key;
   if (!(await canEditWith(req, env, id, editKey))) throw new Error('Edit key missing or wrong. It is in the edit link after #edit=.');
   if (kind === 'board') throw new Error('Boards can only be edited in the browser.');

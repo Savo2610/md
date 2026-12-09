@@ -16,6 +16,21 @@ const VERSION = new URL(self.location.href).searchParams.get('v') || 'dev';
 const STATIC = `md-static-${VERSION}`;
 const PAGES = 'md-pages';
 const IMAGES = 'md-images';
+const MAX_PAGES = 80;
+const MAX_IMAGES = 150;
+const APP_SHELLS = new Set(['/home', '/memos', '/pack', '/plan', '/form']);
+
+/** Begrenzt die Größe eines dynamischen Caches (älteste Einträge zuerst, App-Startseiten bleiben). */
+async function trimCache(cache, max, keep = null) {
+  const keys = await cache.keys();
+  let extra = keys.length - max;
+  for (const k of keys) {
+    if (extra <= 0) break;
+    if (keep && keep.has(new URL(k.url).pathname)) continue;
+    await cache.delete(k);
+    extra--;
+  }
+}
 
 self.addEventListener('install', event => {
   event.waitUntil((async () => {
@@ -60,7 +75,7 @@ self.addEventListener('fetch', event => {
     return;
   }
   if (url.pathname.startsWith('/i/')) {
-    event.respondWith(cacheFirst(req, IMAGES));
+    event.respondWith(cacheFirst(req, IMAGES, MAX_IMAGES));
     return;
   }
   if (req.mode === 'navigate' || url.pathname.endsWith('.md')) {
@@ -68,11 +83,15 @@ self.addEventListener('fetch', event => {
   }
 });
 
-async function cacheFirst(req, name) {
+async function cacheFirst(req, name, max = 0) {
   const hit = await caches.match(req, { ignoreSearch: true });
   if (hit) return hit;
   const res = await fetch(req);
-  if (res.ok) (await caches.open(name)).put(req, res.clone());
+  if (res.ok) {
+    const cache = await caches.open(name);
+    await cache.put(req, res.clone());
+    if (max) void trimCache(cache, max);
+  }
   return res;
 }
 
@@ -86,7 +105,9 @@ async function networkFirst(req) {
     // Nur echte Seiten merken (keine Weiterleitungen, keine Fehler).
     // Seiten für noch nicht angelegte Dokumente nicht merken: offline
     // würden sie sonst ein neues Dokument anlegen wollen.
-    if (key && res.ok && !res.redirected && res.headers.get('x-md-exists') !== '0') cache.put(key, res.clone());
+    if (key && res.ok && !res.redirected && res.headers.get('x-md-exists') !== '0') {
+      void cache.put(key, res.clone()).then(() => trimCache(cache, MAX_PAGES, APP_SHELLS));
+    }
     return res;
   } catch {
     const hit = key && (await cache.match(key, { ignoreSearch: true }));

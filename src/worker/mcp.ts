@@ -48,12 +48,15 @@ const INSTRUCTIONS = `md.veerka.mp: shareable links without an account. Markdown
 
 interface RpcRequest { jsonrpc?: string; id?: string | number | null; method?: string; params?: Record<string, unknown> }
 
+const MAX_BATCH = 20;
+
 export async function mcp(req: Request, env: Env): Promise<Response> {
   if (req.method === 'GET' || req.method === 'DELETE') return new Response('No event stream: use POST (Streamable HTTP without session).', { status: 405, headers: { allow: 'POST' } });
   if (req.method !== 'POST') return new Response(null, { status: 405, headers: { allow: 'POST' } });
   const body = await req.json<RpcRequest | RpcRequest[]>().catch(() => null);
   if (!body) return json({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }, 400);
   const list = Array.isArray(body) ? body : [body];
+  if (list.length > MAX_BATCH) return json({ jsonrpc: '2.0', id: null, error: { code: -32600, message: `At most ${MAX_BATCH} requests per batch.` } }, 400);
   const out = (await Promise.all(list.map(m => handleRpc(req, env, m)))).filter(Boolean);
   if (!out.length) return new Response(null, { status: 202 });
   return json(Array.isArray(body) ? out : out[0]);

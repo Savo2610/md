@@ -114,6 +114,8 @@ export class Doc extends DurableObject<Env> {
   sql: SqlStorage;
   ydoc: Y.Doc | null = null;
   flushPending = false;
+  /** Sperre während eines laufenden Umbenennens (verhindert parallele Kopien mit gleichem imgPrefix). */
+  moving = false;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -373,12 +375,19 @@ export class Doc extends DurableObject<Env> {
 
   /** Bucht Speicher für ein Bild und gibt den R2-Präfix zurück; null, wenn voll. */
   async reserveImage(size: number): Promise<string | null> {
-    if (!this.live()) return null;
+    if (!this.live() || size <= 0) return null;
     const used = this.num('imageBytes');
     if (used + size > MAX_IMAGE_BYTES) return null;
     this.set('imageBytes', used + size);
     this.scheduleFlush();
     return this.imagePrefix();
+  }
+
+  /** Gibt reservierten Bildspeicher wieder frei, falls der R2-Upload scheitert. */
+  releaseImage(size: number) {
+    if (!this.live() || size <= 0) return;
+    this.set('imageBytes', Math.max(0, this.num('imageBytes') - size));
+    this.scheduleFlush();
   }
 
   // ── Dienstplan ────────────────────────────────────────────────────────────
@@ -556,9 +565,10 @@ export class Doc extends DurableObject<Env> {
 
   // ── Umbenennen ────────────────────────────────────────────────────────────
 
-  /** Alles, was das neue Dokument braucht. */
+  /** Alles, was das neue Dokument braucht. Sperrt parallele Umbenennungen bis moveTo()/cancelMove(). */
   moveData(): MoveData | null {
-    if (!this.live()) return null;
+    if (!this.live() || this.moving) return null;
+    this.moving = true;
     return {
       markdown: this.markdown(),
       editKey: this.get('editKey')!,
@@ -573,6 +583,11 @@ export class Doc extends DurableObject<Env> {
     };
   }
 
+  /** Hebt die Umbenennen-Sperre wieder auf, falls das Ziel nicht angelegt werden konnte. */
+  cancelMove() {
+    this.moving = false;
+  }
+
   /**
    * Nach dem Umbenennen. War die alte Adresse zufällig erzeugt, wird sie zur
    * Weiterleitung, damit schon geteilte Links weiter funktionieren (nach
@@ -581,6 +596,7 @@ export class Doc extends DurableObject<Env> {
    * Die Bilder gehören in beiden Fällen jetzt dem neuen Dokument.
    */
   async moveTo(to: string) {
+    this.moving = false;
     if (!this.live()) return;
     const id = this.get('id')!;
     this.ydoc?.destroy();
@@ -639,7 +655,10 @@ export class Doc extends DurableObject<Env> {
   private scheduleFlush() {
     if (this.flushPending) return;
     this.flushPending = true;
-    this.ctx.storage.setAlarm(Date.now() + FLUSH_DELAY);
+    void this.ctx.storage.setAlarm(Date.now() + FLUSH_DELAY).catch(err => {
+      this.flushPending = false;
+      console.error('Alarm', err);
+    });
   }
 
   /** Schreibt Text-Schnappschuss und Übersicht, fasst Updates zusammen. */
@@ -654,16 +673,18 @@ export class Doc extends DurableObject<Env> {
     const count = this.sql.exec('SELECT COUNT(*) AS n FROM updates').one().n as number;
     if (count > COMPACT_AFTER) {
       const merged = Y.encodeStateAsUpdate(doc);
-      this.sql.exec('DELETE FROM updates');
-      this.sql.exec('INSERT INTO updates (data) VALUES (?)', bytes(merged));
+      this.ctx.storage.transactionSync(() => {
+        this.sql.exec('DELETE FROM updates');
+        this.sql.exec('INSERT INTO updates (data) VALUES (?)', bytes(merged));
+      });
       flushed = this.maxSeq();
     }
     if (markdown !== this.get('markdown')) {
       this.set('markdown', markdown);
       this.set('updated', Date.now());
     }
-    this.set('flushedSeq', flushed);
     await this.report(markdown);
+    this.set('flushedSeq', flushed);
   }
 
   private async report(markdown = this.markdown()) {
@@ -795,6 +816,8 @@ export class Doc extends DurableObject<Env> {
     }
 
     if (type === MSG_AWARENESS) {
+      // Nur wer bearbeiten darf, sendet Cursor/Laser/„Alle zu mir holen“.
+      if (!att.edit) return;
       // Nur mitschreiben, welche Client-IDs zu diesem Socket gehören, und weiterreichen.
       const inner = decoding.createDecoder(decoding.readVarUint8Array(dec));
       const n = decoding.readVarUint(inner);

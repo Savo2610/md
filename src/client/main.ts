@@ -271,47 +271,49 @@ function startDoc(boot: Boot, host?: HTMLElement): DocSession {
 
   // ── Modi ──────────────────────────────────────────────────────────────────
 
+  const wsUrl = () => {
+    const u = new URL(`/api/docs/${encodeURIComponent(id)}/ws`, location.href);
+    u.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    if (editKey) u.searchParams.set('key', editKey);
+    return u.toString();
+  };
+  const auth = (): Record<string, string> => (editKey ? { 'x-edit-key': editKey } : {});
+  const onNotice = (limitMsg: string, noEditMsg = 'Keine Berechtigung zum Bearbeiten. Mit dem Bearbeiten-Link oder dem Code freischalten.') =>
+    (n: { type: string; edit?: boolean; to?: string }) => {
+      if (n.type === 'hello' && n.edit === false && mode !== 'view') {
+        // Schlüssel passt nicht (mehr): zurück in die Ansicht.
+        store.del(keyName);
+        editKey = null;
+        toast(noEditMsg);
+        setMode('view', false);
+      } else if (n.type === 'limit') {
+        toast(limitMsg);
+      } else if (n.type === 'moved' && n.to) {
+        followMove(n.to);
+      } else if (n.type === 'trashed' && !trashedHere) {
+        // Jemand anderes hat das Dokument gelöscht: neu laden zeigt „gelöscht“ bzw. den Papierkorb.
+        location.reload();
+      }
+    };
+
   async function loadEditor(): Promise<EditorHandle> {
-    editorLoading ??= import('./editor').then(m => {
-      const h = m.mountEditor({
-        id,
-        parent: editorPane,
-        preview,
-        katexCss: boot.katexCss,
-        exists,
-        name: writerName(),
-        spellcheck,
-        wsUrl: () => {
-          const u = new URL(`/api/docs/${encodeURIComponent(id)}/ws`, location.href);
-          u.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-          if (editKey) u.searchParams.set('key', editKey);
-          return u.toString();
-        },
-        auth: (): Record<string, string> => (editKey ? { 'x-edit-key': editKey } : {}),
-        tags: () => account.allTags(),
-        ensureCreated: create,
-        onStatus: s => { lastStatus = s; renderStatus(); },
-        onNotice: n => {
-          if (n.type === 'hello' && n.edit === false && mode !== 'view') {
-            // Schlüssel passt nicht (mehr): zurück in die Ansicht.
-            store.del(keyName);
-            editKey = null;
-            toast('Keine Berechtigung zum Bearbeiten. Mit dem Bearbeiten-Link oder dem Code freischalten.');
-            setMode('view', false);
-          } else if (n.type === 'limit') {
-            toast('Das Dokument hat die Maximalgröße erreicht.');
-          } else if (n.type === 'moved' && n.to) {
-            followMove(n.to);
-          } else if (n.type === 'trashed' && !trashedHere) {
-            // Jemand anderes hat das Dokument gelöscht: neu laden zeigt „gelöscht“ bzw. den Papierkorb.
-            location.reload();
-          }
-        },
-        onTyping: startTyping,
-        toast,
-      });
-      return h;
-    });
+    editorLoading ??= import('./editor').then(m => m.mountEditor({
+      id,
+      parent: editorPane,
+      preview,
+      katexCss: boot.katexCss,
+      exists,
+      name: writerName(),
+      spellcheck,
+      wsUrl,
+      auth,
+      tags: () => account.allTags(),
+      ensureCreated: create,
+      onStatus: s => { lastStatus = s; renderStatus(); },
+      onNotice: onNotice('Das Dokument hat die Maximalgröße erreicht.'),
+      onTyping: startTyping,
+      toast,
+    }));
     editor = await editorLoading;
     if (exists) editor.markCreated();
     return editor;
@@ -325,30 +327,12 @@ function startDoc(boot: Boot, host?: HTMLElement): DocSession {
       exists,
       editable: mode !== 'view',
       name: writerName(),
-      wsUrl: () => {
-        const u = new URL(`/api/docs/${encodeURIComponent(id)}/ws`, location.href);
-        u.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-        if (editKey) u.searchParams.set('key', editKey);
-        return u.toString();
-      },
-      auth: (): Record<string, string> => (editKey ? { 'x-edit-key': editKey } : {}),
+      wsUrl,
+      auth,
       ensureCreated: create,
       onStatus: s => { lastStatus = s; renderStatus(); },
       onTitle: t => { document.title = t || 'Board'; },
-      onNotice: n => {
-        if (n.type === 'hello' && n.edit === false && mode !== 'view') {
-          store.del(keyName);
-          editKey = null;
-          toast('Keine Berechtigung zum Bearbeiten. Mit dem Bearbeiten-Link oder dem Code freischalten.');
-          setMode('view', false);
-        } else if (n.type === 'limit') {
-          toast('Das Board hat die Maximalgröße erreicht.');
-        } else if (n.type === 'moved' && n.to) {
-          followMove(n.to);
-        } else if (n.type === 'trashed' && !trashedHere) {
-          location.reload();
-        }
-      },
+      onNotice: onNotice('Das Board hat die Maximalgröße erreicht.'),
       toast,
     });
     renderBar();
@@ -363,30 +347,12 @@ function startDoc(boot: Boot, host?: HTMLElement): DocSession {
       exists,
       editable: mode !== 'view',
       name: writerName(),
-      wsUrl: () => {
-        const u = new URL(`/api/docs/${encodeURIComponent(id)}/ws`, location.href);
-        u.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-        if (editKey) u.searchParams.set('key', editKey);
-        return u.toString();
-      },
-      auth: (): Record<string, string> => (editKey ? { 'x-edit-key': editKey } : {}),
+      wsUrl,
+      auth,
       ensureCreated: create,
       onStatus: s => { lastStatus = s; renderStatus(); },
       onTitle: t => { document.title = t || 'Packliste'; },
-      onNotice: n => {
-        if (n.type === 'hello' && n.edit === false && mode !== 'view') {
-          store.del(keyName);
-          editKey = null;
-          toast('Keine Berechtigung zum Bearbeiten. Mit dem Bearbeiten-Link oder dem Code freischalten.');
-          setMode('view', false);
-        } else if (n.type === 'limit') {
-          toast('Die Packliste hat die Maximalgröße erreicht.');
-        } else if (n.type === 'moved' && n.to) {
-          followMove(n.to);
-        } else if (n.type === 'trashed' && !trashedHere) {
-          location.reload();
-        }
-      },
+      onNotice: onNotice('Die Packliste hat die Maximalgröße erreicht.'),
       toast,
     });
     renderBar();
@@ -402,30 +368,12 @@ function startDoc(boot: Boot, host?: HTMLElement): DocSession {
       editable: mode !== 'view',
       name: writerName(),
       planMe: boot.planMe,
-      wsUrl: () => {
-        const u = new URL(`/api/docs/${encodeURIComponent(id)}/ws`, location.href);
-        u.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-        if (editKey) u.searchParams.set('key', editKey);
-        return u.toString();
-      },
-      auth: (): Record<string, string> => (editKey ? { 'x-edit-key': editKey } : {}),
+      wsUrl,
+      auth,
       ensureCreated: create,
       onStatus: s => { lastStatus = s; renderStatus(); },
       onTitle: t => { document.title = t || 'Dienstplan'; },
-      onNotice: n => {
-        if (n.type === 'hello' && n.edit === false && mode !== 'view') {
-          store.del(keyName);
-          editKey = null;
-          toast('Keine Berechtigung zum Planen. Mit dem Planungs-Link oder dem Code freischalten.');
-          setMode('view', false);
-        } else if (n.type === 'limit') {
-          toast('Der Plan hat die Maximalgröße erreicht.');
-        } else if (n.type === 'moved' && n.to) {
-          followMove(n.to);
-        } else if (n.type === 'trashed' && !trashedHere) {
-          location.reload();
-        }
-      },
+      onNotice: onNotice('Der Plan hat die Maximalgröße erreicht.', 'Keine Berechtigung zum Planen. Mit dem Planungs-Link oder dem Code freischalten.'),
       toast,
     });
     renderBar();
@@ -440,31 +388,13 @@ function startDoc(boot: Boot, host?: HTMLElement): DocSession {
       exists,
       editable: mode !== 'view',
       name: writerName(),
-      wsUrl: () => {
-        const u = new URL(`/api/docs/${encodeURIComponent(id)}/ws`, location.href);
-        u.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-        if (editKey) u.searchParams.set('key', editKey);
-        return u.toString();
-      },
-      auth: (): Record<string, string> => (editKey ? { 'x-edit-key': editKey } : {}),
+      wsUrl,
+      auth,
       ensureCreated: create,
       onStatus: s => { lastStatus = s; renderStatus(); },
       onTitle: t => { document.title = t || 'Formular'; },
       siteKey: boot.siteKey,
-      onNotice: n => {
-        if (n.type === 'hello' && n.edit === false && mode !== 'view') {
-          store.del(keyName);
-          editKey = null;
-          toast('Keine Berechtigung zum Bearbeiten. Mit dem Bearbeiten-Link oder dem Code freischalten.');
-          setMode('view', false);
-        } else if (n.type === 'limit') {
-          toast('Das Formular hat die Maximalgröße erreicht.');
-        } else if (n.type === 'moved' && n.to) {
-          followMove(n.to);
-        } else if (n.type === 'trashed' && !trashedHere) {
-          location.reload();
-        }
-      },
+      onNotice: onNotice('Das Formular hat die Maximalgröße erreicht.'),
       share,
       toast,
     });
@@ -574,8 +504,8 @@ function startDoc(boot: Boot, host?: HTMLElement): DocSession {
 
   async function rename(to: string): Promise<string | null> {
     if (!exists) {
-      // Noch nichts angelegt: einfach unter der neuen Adresse anfangen.
-      location.replace(`/${encodeURIComponent(to)}`);
+      // Noch nichts angelegt: einfach unter der neuen Adresse (mit passender Art) anfangen.
+      location.replace(`${docHref(to, kindHere)}${isBoard ? '#board' : ''}`);
       return null;
     }
     const res = await fetch(`/api/docs/${encodeURIComponent(id)}/rename`, {

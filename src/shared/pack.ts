@@ -189,7 +189,6 @@ for (const [cat, names] of Object.entries(ITEM_DB)) for (const n of names) KEYWO
 for (const [k, cat] of Object.entries(ALIASES)) KEYWORDS.set(normalize(k), cat);
 // Längste zuerst, damit „kurze hose“ vor „hose“ greift.
 const KEYS_BY_LENGTH = [...KEYWORDS.keys()].sort((a, b) => b.length - a.length);
-const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /**
  * Kategorie zu einem Artikelnamen. `learned` sind Zuordnungen, die man auf
@@ -203,9 +202,10 @@ export function guessCategory(raw: string, learned: Record<string, string> | nul
     for (const [key, cat] of Object.entries(learned)) if (key.length >= 4 && n.includes(key) && CATEGORY_IDS.has(cat)) return cat;
   }
   if (KEYWORDS.has(n)) return KEYWORDS.get(n)!;
+  const padded = ` ${n} `;
   for (const key of KEYS_BY_LENGTH) {
     if (key.length < 4) continue;
-    if (new RegExp(`(^| )${escapeRe(key)}( |$)`).test(n)) return KEYWORDS.get(key)!;
+    if (padded.includes(` ${key} `)) return KEYWORDS.get(key)!;
   }
   const compact = n.replace(/ /g, '');
   for (const key of KEYS_BY_LENGTH) {
@@ -243,7 +243,8 @@ export function guessMode(raw: string, cat: string, learned: Record<string, stri
   const l = learned?.[n];
   if (l === 'gemeinsam' || l === 'persoenlich') return l;
   if (MODE_BY_NAME.has(n)) return MODE_BY_NAME.get(n)!;
-  for (const [key, mode] of MODE_BY_NAME) if (key.length >= 4 && new RegExp(`(^| )${escapeRe(key)}( |$)`).test(n)) return mode;
+  const padded = ` ${n} `;
+  for (const [key, mode] of MODE_BY_NAME) if (key.length >= 4 && padded.includes(` ${key} `)) return mode;
   return cat === 'kueche' ? 'gemeinsam' : 'persoenlich';
 }
 
@@ -429,7 +430,10 @@ export type PackOp = { op: string; [k: string]: unknown };
 const apiMode = (m: PackMode) => (m === 'gemeinsam' ? 'shared' : 'personal');
 const readMode = (v: unknown): PackMode | null => (v === 'shared' || v === 'gemeinsam' ? 'gemeinsam' : v === 'personal' || v === 'persoenlich' ? 'persoenlich' : null);
 const cleanQty = (v: unknown) => Math.max(1, Math.min(MAX_QTY, Math.round(Number(v)) || 1));
-const packRid = () => Math.random().toString(36).slice(2, 10);
+const packRid = () => {
+  const abc = 'abcdefghijklmnopqrstuvwxyz0123456789';
+  return [...crypto.getRandomValues(new Uint8Array(8))].map(b => abc[b % 36]).join('');
+};
 let packAt = 0;
 
 function setPackTitle(doc: Y.Doc, title: unknown) {

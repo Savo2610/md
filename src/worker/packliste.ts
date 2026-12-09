@@ -17,10 +17,10 @@
 
 import * as Y from 'yjs';
 import { guessCategory, guessMode, MAX_PACK_ITEMS, MAX_QTY, type PackMode } from '../shared/pack';
-import { b64urlEncode } from './crypto';
+import { b64urlEncode, randomId } from './crypto';
 import { currentUser } from './auth';
 import { accountStub, docStub, type Env } from './env';
-import { fail, json, readJson } from './http';
+import { fail, json, readJson, sameOrigin } from './http';
 
 interface ServiceAccount { project_id: string; client_email: string; private_key: string }
 
@@ -189,7 +189,7 @@ function packState(list: OldList): Uint8Array {
       m.set('mode', it.mode);
       m.set('cat', cat);
       m.set('at', at++);
-      items.set(Math.random().toString(36).slice(2, 10), m);
+      items.set(randomId(8), m);
     }
   });
   const state = Y.encodeStateAsUpdate(doc);
@@ -209,6 +209,7 @@ export async function packUmzug(req: Request, env: Env): Promise<Response> {
   if (!user) return fail(401, 'Bitte mit Google anmelden.');
   if (!packlisteEnabled(env.FIREBASE_SERVICE_ACCOUNT)) return fail(503, 'Der Umzug ist noch nicht eingerichtet.');
   if (req.method !== 'GET' && req.method !== 'POST') return fail(405, 'Methode nicht erlaubt.');
+  if (!sameOrigin(req)) return fail(403, 'Fremde Herkunft.');
   let lists;
   try {
     lists = await oldLists(env.FIREBASE_SERVICE_ACCOUNT, user.sub, user.email);

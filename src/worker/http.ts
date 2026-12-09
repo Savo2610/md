@@ -41,3 +41,37 @@ export function sameOrigin(req: Request): boolean {
 export function decodeURIComponentSafe(s: string): string {
   try { return decodeURIComponent(s); } catch { return s; }
 }
+
+/**
+ * Liest den Request-Body bis höchstens `max` Bytes (schützt bei fehlendem
+ * Content-Length vor zu großen Chunked-Uploads). Liefert null bei Überschreitung.
+ */
+export async function readBytes(req: Request, max: number): Promise<Uint8Array | null> {
+  const cl = Number(req.headers.get('content-length'));
+  if (Number.isFinite(cl) && cl > max) return null;
+  if (!req.body) return new Uint8Array(0);
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > max) { reader.cancel().catch(() => {}); return null; }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) { out.set(c, off); off += c.byteLength; }
+  return out;
+}
+
+/** Liest Text-Body bis höchstens `maxBytes`; null bei Überschreitung. */
+export async function readText(req: Request, maxBytes: number): Promise<string | null> {
+  const buf = await readBytes(req, maxBytes);
+  return buf ? new TextDecoder().decode(buf) : null;
+}
