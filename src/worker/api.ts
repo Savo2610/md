@@ -1,6 +1,6 @@
 // JSON-API unter /api/… (Übersicht der Routen in index.ts).
 
-import { randomToken, signToken, verifyTotp } from './crypto';
+import { randomToken, sha256b64url, signToken, timingSafeEqual, verifyTotp } from './crypto';
 import { MAX_CHARS, SHARE_FOR, docKind } from './doc';
 import { packUmzug } from './packliste';
 import { accountStub, docStub, registry, type Env } from './env';
@@ -149,7 +149,7 @@ async function docs(req: Request, env: Env, url: URL, parts: string[]): Promise<
     if (!(await canEdit(req, env, id))) return fail(401, 'Keine Berechtigung.');
     const { success } = await env.UPLOAD_LIMIT.limit({ key: ip(req) });
     if (!success) return fail(429, 'Zu viele Bilder auf einmal. Bitte kurz warten.');
-    const type = (req.headers.get('content-type') || '').split(';')[0].trim();
+    const type = (req.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
     const ext = IMAGE_TYPES[type];
     if (!ext) return fail(415, 'Nur JPEG, PNG, WebP, GIF oder AVIF.');
     const data = await readBytes(req, MAX_IMAGE);
@@ -203,8 +203,9 @@ async function docs(req: Request, env: Env, url: URL, parts: string[]): Promise<
   // Der Code gilt überall (md.veerka.mp/code), darum vergibt ihn die Registry.
   if (action === 'code' && method === 'POST') {
     if (!(await canEdit(req, env, id))) return fail(401, 'Keine Berechtigung.');
-    if (!(await stub.getEditKey())) return fail(404, 'Dokument nicht gefunden.');
-    return json(await registry(env).shareCode(id, SHARE_FOR));
+    const editKey = await stub.getEditKey();
+    if (!editKey) return fail(404, 'Dokument nicht gefunden.');
+    return json(await registry(env).shareCode(id, SHARE_FOR, await sha256b64url(editKey)));
   }
 
   if (action === 'pin' && method === 'POST') {
@@ -250,7 +251,7 @@ async function me(req: Request, env: Env, parts: string[], ctx: ExecutionContext
       // Admin: was Agenten geschickt haben, kommt jetzt in die Liste.
       if (isAdminUser(user, env)) {
         const inbox = await registry(env).takeInbox();
-        if (inbox.length) await acc.upsert(inbox.map(d => ({ id: d.id, title: d.title, editKey: d.editKey, ownerKey: d.ownerKey, opened: d.at, tags: [INBOX_TAG] })));
+        if (inbox.length) await acc.upsert(inbox.map(d => ({ id: d.id, title: d.title, editKey: d.editKey, ownerKey: d.ownerKey, opened: d.at, tags: [INBOX_TAG], kind: d.kind || '' })));
       }
       return json({ user: accountBoot(user, env).user, docs: await acc.list() });
     }
@@ -297,12 +298,12 @@ async function openByCode(req: Request, env: Env): Promise<Response> {
   const reg = registry(env);
   const who = ip(req);
   if (!(await reg.codeAllowed(who))) return fail(429, 'Zu viele Fehlversuche. Bitte in einer Stunde erneut probieren.');
-  const id = typeof code === 'string' ? await reg.lookupShareCode(code) : null;
-  if (!id) {
+  const shared = typeof code === 'string' ? await reg.lookupShareCode(code) : null;
+  if (!shared) {
     await reg.recordCodeFail(who);
     return fail(401, 'Code stimmt nicht oder ist abgelaufen.');
   }
-  return unlockDoc(req, env, id, false);
+  return unlockDoc(req, env, shared.doc, false, shared.keyHash || undefined);
 }
 
 /**
@@ -325,7 +326,7 @@ async function unlock(req: Request, env: Env): Promise<Response> {
   const who = ip(req);
   if (!(await reg.unlockAllowed(who))) return fail(429, 'Zu viele Fehlversuche. Bitte in einer Stunde erneut probieren.');
   const shared = doc && typeof body.code === 'string' ? await reg.lookupShareCode(body.code) : null;
-  if (shared) return unlockDoc(req, env, shared, false);
+  if (shared) return unlockDoc(req, env, shared.doc, false, shared.keyHash || undefined);
   const match = twoFa ? await verifyTotp(env.TOTP_SECRET!, body.code) : null;
   if (!match) {
     await reg.recordFail(who);
@@ -344,7 +345,7 @@ async function unlock(req: Request, env: Env): Promise<Response> {
  * damit der Browser hinspringen kann (der Code kann zu einem anderen
  * Dokument gehören als dem offenen).
  */
-async function unlockDoc(req: Request, env: Env, raw: string, owner: boolean): Promise<Response> {
+async function unlockDoc(req: Request, env: Env, raw: string, owner: boolean, expectedKeyHash?: string): Promise<Response> {
   let id = normalizeId(raw);
   if (!id) return fail(400, 'Ungültige ID.');
   let info = await docStub(env, id).info();
@@ -352,6 +353,9 @@ async function unlockDoc(req: Request, env: Env, raw: string, owner: boolean): P
   const stub = docStub(env, id);
   const editKey = await stub.getEditKey();
   if (!editKey) return fail(404, 'Dokument nicht gefunden.');
+  if (expectedKeyHash && !timingSafeEqual(await sha256b64url(editKey), expectedKeyHash)) {
+    return fail(401, 'Code stimmt nicht oder ist abgelaufen.');
+  }
   // Wer mit 2FA freischalten darf, darf das Dokument auch löschen (gilt so auch für alte Dokumente).
   const ownerKey = owner ? await stub.ensureOwnerKey() : null;
   const kind = info.kind || 'md';

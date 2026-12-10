@@ -18,7 +18,7 @@ import { canEdit, canEditWith, isAdmin, normalizeId, turnstileOk } from './acces
 import { currentUser } from './auth';
 import { resolveDoc, type Env } from './env';
 import { INBOX, INBOX_NAME } from './agents';
-import { fail, ip, json, readJson } from './http';
+import { fail, ip, json, readJson, sameOrigin } from './http';
 import { createForAgent, isProblem, type Created, type Problem } from './create';
 import { formUrl, parseRef } from './links';
 
@@ -49,8 +49,10 @@ export async function formsApi(req: Request, env: Env, parts: string[], origin: 
   if (parts[1] === 'submit' && !parts[2] && method === 'POST') {
     const { success } = await env.UPLOAD_LIMIT.limit({ key: `form:${ip(req)}` });
     if (!success) return fail(429, 'Zu viele Antworten auf einmal. Bitte kurz warten.');
+    const user = await currentUser(req, env);
+    if (user && !sameOrigin(req)) return fail(403, 'Fremde Herkunft.');
     const body = await readJson<{ answers: Record<string, unknown>; token: string }>(req);
-    const trusted = (await currentUser(req, env)) || (await isAdmin(req, env));
+    const trusted = user || (await isAdmin(req, env));
     if (!trusted && !(await turnstileOk(env, body.token, ip(req)))) return fail(403, 'Spam-Schutz nicht bestanden. Bitte Seite neu laden.');
     const r = await stub.formSubmit(JSON.stringify(body.answers ?? {}));
     if (!r.ok) return json({ error: r.error, ...(r.errors ? { errors: r.errors } : {}) }, r.status || 400);

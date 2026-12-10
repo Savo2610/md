@@ -236,8 +236,8 @@ type Area = 'pack' | 'plan' | 'form';
  */
 async function docPage(req: Request, env: Env, ctx: ExecutionContext, id: string, area?: Area): Promise<Response> {
   const [info, user] = await Promise.all([docStub(env, id).info(true), currentUser(req, env)]);
-  if (info.movedTo) return moved(info.movedTo, '');
   const search = new URL(req.url).search;
+  if (info.movedTo) return moved(info.movedTo, search);
   if (area && info.exists && info.kind !== area) return redirect(`/${encodeURIComponent(id)}${search}`);
   if (!area && (info.kind === 'pack' || info.kind === 'plan' || info.kind === 'form') && !info.trashed) return redirect(`/${info.kind}/${encodeURIComponent(id)}${search}`);
   const asPack = area === 'pack';

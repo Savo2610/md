@@ -60,6 +60,8 @@ const FLUSH_DELAY = 4000;
 const COMPACT_AFTER = 200;
 export const MAX_CHARS = 1_000_000;
 const MAX_MESSAGE = 4 * 1024 * 1024;
+const MAX_AWARENESS_IDS = 16;
+const MAX_RESPONSE_BYTES = 256 * 1024;
 export const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
 /** So lange gilt ein Code zum Freischalten nach dem letzten Abruf (vergeben von der Registry). */
 export const SHARE_FOR = 15 * 60_000;
@@ -283,6 +285,7 @@ export class Doc extends DurableObject<Env> {
   async trash(): Promise<number | null> {
     if (!this.live()) return null;
     await this.flush(true);
+    const id = this.get('id');
     const at = Date.now();
     this.set('trashed', at);
     this.ydoc?.destroy();
@@ -290,6 +293,7 @@ export class Doc extends DurableObject<Env> {
     for (const ws of this.ctx.getWebSockets()) {
       try { ws.close(4410, 'Im Papierkorb'); } catch { /* schon zu */ }
     }
+    if (id) await registry(this.env).clearShareCodes(id);
     await this.report();
     await this.scheduleAlarm();
     return at;
@@ -472,12 +476,14 @@ export class Doc extends DurableObject<Env> {
     const r = checkAnswers(formQuestions(doc), raw);
     if (Object.keys(r.errors).length) return { ok: false, error: 'Bitte die markierten Fragen prüfen.', errors: r.errors, status: 400 };
     if (!Object.keys(r.answers).length) return { ok: false, error: 'Die Antwort ist leer.', status: 400 };
+    const data = JSON.stringify(r.answers);
+    if (new TextEncoder().encode(data).length > MAX_RESPONSE_BYTES) return { ok: false, error: 'Die Antwort ist zu groß.', status: 413 };
     this.responsesTable();
     const count = this.sql.exec('SELECT COUNT(*) AS c, COALESCE(MAX(n), 0) AS m FROM responses').one();
     if ((count.c as number) >= MAX_RESPONSES) return { ok: false, error: 'Dieses Formular hat die Höchstzahl an Antworten erreicht.', status: 409 };
     const n = (count.m as number) + 1;
     const at = Date.now();
-    this.sql.exec('INSERT INTO responses (id, n, at, data) VALUES (?, ?, ?, ?)', randomToken(9), n, at, JSON.stringify(r.answers));
+    this.sql.exec('INSERT INTO responses (id, n, at, data) VALUES (?, ?, ?, ?)', randomToken(9), n, at, data);
     this.set('updated', at);
     this.notifyEditors({ type: 'responses', count: (count.c as number) + 1 });
     return { ok: true, n };
@@ -503,19 +509,23 @@ export class Doc extends DurableObject<Env> {
     try { items = JSON.parse(list); } catch { /* leer */ }
     if (!Array.isArray(items) || !items.length || items.length > 1000) return { ok: false, error: 'Erwartet { responses: [{ at, answers }] } mit 1 bis 1000 Einträgen.', status: 400 };
     const qs = formQuestions(this.load()).map(q => ({ ...q, required: false }));
-    const rows: { at: number; answers: object }[] = [];
+    const rows: { at: number; data: string }[] = [];
     for (const [i, it] of items.entries()) {
       const at = typeof it?.at === 'number' ? it.at : Date.parse(String(it?.at ?? ''));
       if (!Number.isFinite(at) || at <= 0 || at > Date.now() + 86_400_000) return { ok: false, error: `Antwort ${i + 1}: Zeitpunkt fehlt oder stimmt nicht.`, status: 400 };
       const r = checkAnswers(qs, (it?.answers ?? {}) as Record<string, unknown>);
       if (Object.keys(r.errors).length) return { ok: false, error: `Antwort ${i + 1} passt nicht zum Formular.`, errors: r.errors, status: 400 };
-      if (Object.keys(r.answers).length) rows.push({ at, answers: r.answers });
+      if (Object.keys(r.answers).length) {
+        const data = JSON.stringify(r.answers);
+        if (new TextEncoder().encode(data).length > MAX_RESPONSE_BYTES) return { ok: false, error: `Antwort ${i + 1} ist zu groß.`, status: 413 };
+        rows.push({ at, data });
+      }
     }
     this.responsesTable();
     const count = this.sql.exec('SELECT COUNT(*) AS c, COALESCE(MAX(n), 0) AS m FROM responses').one();
     if ((count.c as number) + rows.length > MAX_RESPONSES) return { ok: false, error: 'Zu viele Antworten.', status: 409 };
     let n = count.m as number;
-    for (const row of rows.sort((a, b) => a.at - b.at)) this.sql.exec('INSERT INTO responses (id, n, at, data) VALUES (?, ?, ?, ?)', randomToken(9), ++n, row.at, JSON.stringify(row.answers));
+    for (const row of rows.sort((a, b) => a.at - b.at)) this.sql.exec('INSERT INTO responses (id, n, at, data) VALUES (?, ?, ?, ?)', randomToken(9), ++n, row.at, row.data);
     this.notifyEditors({ type: 'responses', count: (count.c as number) + rows.length });
     return { ok: true, added: rows.length };
   }
@@ -826,14 +836,17 @@ export class Doc extends DurableObject<Env> {
         const clock = decoding.readVarUint(inner);
         const state = decoding.readVarString(inner);
         if (state === 'null') delete att.aw[id];
-        else att.aw[id] = clock;
+        else if (id in att.aw || Object.keys(att.aw).length < MAX_AWARENESS_IDS) att.aw[id] = clock;
       }
       ws.serializeAttachment(att);
       this.broadcast(data, ws);
       return;
     }
 
-    if (type === MSG_QUERY_AWARENESS) this.broadcast(data, ws);
+    if (type === MSG_QUERY_AWARENESS) {
+      if (data.byteLength > 2) return;
+      this.broadcast(new Uint8Array([MSG_QUERY_AWARENESS]), ws);
+    }
   }
 
   /** Maximalgröße erreicht: Text zu lang bzw. zu viele Elemente auf dem Board. */

@@ -54,14 +54,16 @@ function clean(root: HTMLElement, base?: string) {
   for (const a of root.querySelectorAll<HTMLAnchorElement>('a[href]')) {
     const href = absolute(a.getAttribute('href') || '', base);
     if (href === null) { a.removeAttribute('href'); continue; }
+    let finalHref = href;
     try {
       const u = new URL(href);
       if (/(^|\.)google\.[a-z.]+$/.test(u.hostname) && u.pathname === '/url' && u.searchParams.get('q')) {
-        a.setAttribute('href', u.searchParams.get('q')!);
-        continue;
+        const unwrapped = absolute(u.searchParams.get('q')!, base);
+        if (unwrapped === null) { a.removeAttribute('href'); continue; }
+        finalHref = unwrapped;
       }
     } catch { /* #anker o. ä. */ }
-    a.setAttribute('href', href);
+    a.setAttribute('href', finalHref);
   }
 
   // Bilder: nur echte Adressen (eingebettete data:-Bilder wären riesig).

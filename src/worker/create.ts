@@ -56,7 +56,7 @@ export async function createForAgent(
   const stub = docStub(env, id);
   const editKey = await stub.create(id, content.state ? '' : content.markdown, undefined, kind, content.state, !keyed);
   if (!editKey) return { status: 409, error: 'This id is taken.' };
-  if (to) await registry(env).sendToAdmin({ id, title: titleOf(content.markdown), editKey, ownerKey: await stub.ownerKey(), at: Date.now() });
+  if (to) await registry(env).sendToAdmin({ id, title: titleOf(content.markdown), editKey, ownerKey: await stub.ownerKey(), at: Date.now(), kind: kind === 'md' ? '' : kind });
   const url = urlOf(origin, id, kind);
   return { id, kind, url, editUrl: `${url}#edit=${editKey}`, editKey, raw: `${origin}/${encodeURIComponent(id)}.md`, ...(to ? { sentTo: INBOX_NAME } : {}) };
 }

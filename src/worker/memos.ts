@@ -76,13 +76,23 @@ async function linkedMemos(env: Env, acc: AccountStub, list: Memo[]): Promise<Me
   return Promise.all(list.map(async m => {
     if (!m.doc) return memoOut(m);
     let doc = m.doc;
-    let info = await docStub(env, doc).info(true);
-    if (info.movedTo) { doc = info.movedTo; info = await docStub(env, doc).info(true); }
+    let stub = docStub(env, doc);
+    let info = await stub.info(true);
+    if (info.movedTo) { doc = info.movedTo; stub = docStub(env, doc); info = await stub.info(true); }
     if (!info.exists || info.trashed) {
       await acc.setMemoDoc(m.id, null);
       return memoOut({ ...m, doc: null });
     }
-    if (doc !== m.doc) await acc.setMemoDoc(m.id, doc);
+    const direct = await acc.get(doc);
+    const entry = direct ?? (doc !== m.doc ? await acc.get(m.doc) : null);
+    if (!(await stub.checkKey(entry?.editKey ?? null))) {
+      await acc.setMemoDoc(m.id, null);
+      return memoOut({ ...m, doc: null });
+    }
+    if (doc !== m.doc) {
+      if (!direct) await acc.rename(m.doc, doc);
+      await acc.setMemoDoc(m.id, doc);
+    }
     if (info.markdown !== m.text && info.markdown.trim()) await acc.syncMemoText(m.id, info.markdown, info.updated || Date.now());
     const text = info.markdown.trim() ? info.markdown : m.text;
     return { ...m, doc, text, html: render(text).html, docTitle: info.title || doc };
@@ -158,8 +168,25 @@ export async function memosApi(req: Request, env: Env, user: User, parts: string
     if (!memo) return fail(404, 'Memo nicht gefunden.');
     // Verknüpft (z. B. Aufgabe abgehakt): ins Dokument schreiben, das ist die Quelle.
     if (memo.doc) {
-      if (!(await docStub(env, memo.doc).replace(text))) await acc.setMemoDoc(id, null);
-      const [out] = await linkedMemos(env, acc, [memo]);
+      let doc = memo.doc;
+      let stub = docStub(env, doc);
+      const info = await stub.info();
+      if (info.movedTo) { doc = info.movedTo; stub = docStub(env, doc); }
+      const direct = await acc.get(doc);
+      const entry = direct ?? (doc !== memo.doc ? await acc.get(memo.doc) : null);
+      if (!(await stub.checkKey(entry?.editKey ?? null))) {
+        await acc.setMemoDoc(id, null);
+        return json(memoOut({ ...memo, doc: null }));
+      }
+      if (doc !== memo.doc) {
+        if (!direct) await acc.rename(memo.doc, doc);
+        await acc.setMemoDoc(id, doc);
+      }
+      if (!(await stub.replace(text))) {
+        await acc.setMemoDoc(id, null);
+        return json(memoOut({ ...memo, doc: null }));
+      }
+      const [out] = await linkedMemos(env, acc, [{ ...memo, doc }]);
       return json(out);
     }
     return json(memoOut(memo));
@@ -179,7 +206,7 @@ async function uploadFile(req: Request, env: Env, user: User, acc: AccountStub):
   const { success } = await env.UPLOAD_LIMIT.limit({ key: `u:${user.sub}` });
   if (!success) return fail(429, 'Zu viele Dateien auf einmal. Bitte kurz warten.');
   const size = Number(req.headers.get('content-length'));
-  if (!size || !req.body) return fail(411, 'Größe fehlt.');
+  if (!Number.isInteger(size) || size <= 0 || !req.body) return fail(411, 'Größe fehlt.');
   if (size > MAX_FILE) return fail(413, 'Datei zu groß (max. 50 MB).');
   const rawType = (req.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
   const type = /^[\w.+-]+\/[\w.+-]+$/.test(rawType) ? rawType : 'application/octet-stream';
@@ -187,7 +214,12 @@ async function uploadFile(req: Request, env: Env, user: User, acc: AccountStub):
   try { original = decodeURIComponent(req.headers.get('x-file-name') || '').slice(0, 200); } catch { /* ohne Namen */ }
   const name = `${randomToken(12)}.${extOf(original, type)}`;
   if (!(await acc.reserveFile(name, size, type))) return fail(507, 'Speicher für Anhänge ist voll.');
-  await env.IMAGES.put(memoFileKey(env, user.sub, name), req.body, { httpMetadata: { contentType: type } });
+  try {
+    await env.IMAGES.put(memoFileKey(env, user.sub, name), req.body, { httpMetadata: { contentType: type } });
+  } catch (err) {
+    await acc.releaseFile(name);
+    throw err;
+  }
   return json({ url: `/m/${name}`, name, size, type }, 201);
 }
 
@@ -236,15 +268,16 @@ async function funkMemo(env: Env, user: User, acc: AccountStub, id: string): Pro
   if (!memo) return fail(404, 'Memo nicht gefunden.');
   const draft = toFunk(memo.text);
   const files: { name: string; type: string; size: number; body: ReadableStream }[] = [];
-  for (const f of draft.files.slice(0, 20)) {
-    const obj = await env.IMAGES.get(memoFileKey(env, user.sub, f.file));
-    if (!obj) continue;
-    files.push({ name: f.name, type: obj.httpMetadata?.contentType || 'application/octet-stream', size: obj.size, body: obj.body });
-  }
-  if (!draft.text && !files.length) return fail(400, 'Nichts zu senden.');
   try {
+    for (const f of draft.files.slice(0, 20)) {
+      const obj = await env.IMAGES.get(memoFileKey(env, user.sub, f.file));
+      if (!obj) continue;
+      files.push({ name: f.name, type: obj.httpMetadata?.contentType || 'application/octet-stream', size: obj.size, body: obj.body });
+    }
+    if (!draft.text && !files.length) return fail(400, 'Nichts zu senden.');
     return json(await env.FUNK.publish({ text: draft.text, files }));
   } catch (err) {
+    for (const f of files) void f.body.cancel().catch(() => {});
     console.error('funk', err);
     return fail(502, (err as Error)?.message || 'funk hat nicht angenommen.');
   }
@@ -261,8 +294,19 @@ async function memoToDoc(env: Env, user: User, acc: AccountStub, id: string, ctx
   const memo = await acc.getMemo(id);
   if (!memo) return fail(404, 'Memo nicht gefunden.');
   if (memo.doc) {
-    const info = await docStub(env, memo.doc).info();
-    if (info.exists && !info.trashed) return json({ doc: memo.doc, url: `/${encodeURIComponent(memo.doc)}` });
+    let doc = memo.doc;
+    let stub = docStub(env, doc);
+    let info = await stub.info();
+    if (info.movedTo) { doc = info.movedTo; stub = docStub(env, doc); info = await stub.info(); }
+    const direct = await acc.get(doc);
+    const entry = direct ?? (doc !== memo.doc ? await acc.get(memo.doc) : null);
+    if (info.exists && !info.trashed && (await stub.checkKey(entry?.editKey ?? null))) {
+      if (doc !== memo.doc) {
+        if (!direct) await acc.rename(memo.doc, doc);
+        await acc.setMemoDoc(id, doc);
+      }
+      return json({ doc, url: `/${encodeURIComponent(doc)}` });
+    }
   }
   const { success } = await env.CREATE_LIMIT.limit({ key: `u:${user.sub}` });
   if (!success) return fail(429, 'Zu viele neue Dokumente. Bitte kurz warten.');
@@ -282,8 +326,17 @@ async function memoToDoc(env: Env, user: User, acc: AccountStub, id: string, ctx
     const obj = await env.IMAGES.get(memoFileKey(env, user.sub, file));
     if (!obj) continue;
     const prefix = await stub.reserveImage(obj.size);
-    if (!prefix) break; // Bilderspeicher des Dokuments voll: Rest bleibt verlinkt (dann nur für dich sichtbar)
-    await env.IMAGES.put(`${prefix}/${file}`, obj.body, { httpMetadata: obj.httpMetadata });
+    if (!prefix) {
+      void obj.body.cancel().catch(() => {});
+      break; // Bilderspeicher des Dokuments voll: Rest bleibt verlinkt (dann nur für dich sichtbar)
+    }
+    try {
+      await env.IMAGES.put(`${prefix}/${file}`, obj.body, { httpMetadata: obj.httpMetadata });
+    } catch (err) {
+      void obj.body.cancel().catch(() => {});
+      await stub.releaseImage(obj.size);
+      throw err;
+    }
     text = text.split(`/m/${file}`).join(`/i/${encodeURIComponent(prefix)}/${file}`);
   }
   if (text !== memo.text) await stub.replace(text);

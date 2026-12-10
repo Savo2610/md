@@ -33,7 +33,7 @@ export interface DocSummary {
   agent?: boolean;
 }
 
-export interface InboxDoc { id: string; title: string; editKey: string; ownerKey: string | null; at: number }
+export interface InboxDoc { id: string; title: string; editKey: string; ownerKey: string | null; at: number; kind?: string }
 
 const HOUR = 3600_000;
 const MAX_FAILS_PER_IP = 5;
@@ -68,9 +68,11 @@ export class Registry extends DurableObject<Env> {
       CREATE INDEX IF NOT EXISTS share_codes_doc ON share_codes(doc);
       CREATE TABLE IF NOT EXISTS code_fails (ip TEXT, at INTEGER);
     `);
-    // Spalte kam später dazu (Papierkorb).
+    // Spalte kam später dazu (Papierkorb, Agenten, Inbox-Art, Code-Bindung).
     try { this.sql.exec('ALTER TABLE docs ADD COLUMN trashed INTEGER NOT NULL DEFAULT 0'); } catch { /* gibt es schon */ }
     try { this.sql.exec('ALTER TABLE docs ADD COLUMN agent INTEGER NOT NULL DEFAULT 0'); } catch { /* gibt es schon */ }
+    try { this.sql.exec("ALTER TABLE inbox ADD COLUMN kind TEXT NOT NULL DEFAULT ''"); } catch { /* gibt es schon */ }
+    try { this.sql.exec("ALTER TABLE share_codes ADD COLUMN key_hash TEXT NOT NULL DEFAULT ''"); } catch { /* gibt es schon */ }
   }
 
   upsert(d: DocSummary) {
@@ -84,6 +86,11 @@ export class Registry extends DurableObject<Env> {
 
   remove(id: string) {
     this.sql.exec('DELETE FROM docs WHERE id = ?', id);
+    this.sql.exec('DELETE FROM share_codes WHERE doc = ?', id);
+  }
+
+  clearShareCodes(doc: string) {
+    this.sql.exec('DELETE FROM share_codes WHERE doc = ?', doc);
   }
 
   list(query = '', limit = 200): { docs: DocSummary[]; total: number; bytes: number } {
@@ -137,26 +144,27 @@ export class Registry extends DurableObject<Env> {
    * gerade kein anderes Dokument hat. So bekommen alle, die gleichzeitig
    * teilen, denselben, und jeder Code führt zu genau einem Dokument.
    */
-  shareCode(doc: string, validFor: number): { code: string; expires: number } {
+  shareCode(doc: string, validFor: number, keyHash = ''): { code: string; expires: number } {
     const now = Date.now();
     this.sql.exec('DELETE FROM share_codes WHERE expires < ?', now);
     const expires = now + validFor;
-    const own = this.sql.exec('SELECT code FROM share_codes WHERE doc = ?', doc).toArray()[0];
-    if (own) {
-      this.sql.exec('UPDATE share_codes SET expires = ? WHERE code = ?', expires, own.code);
+    const own = this.sql.exec('SELECT code, key_hash FROM share_codes WHERE doc = ?', doc).toArray()[0];
+    if (own && (!keyHash || !own.key_hash || own.key_hash === keyHash)) {
+      this.sql.exec("UPDATE share_codes SET expires = ?, key_hash = CASE WHEN ? <> '' THEN ? ELSE key_hash END WHERE code = ?", expires, keyHash, keyHash, own.code);
       return { code: own.code as string, expires };
     }
+    if (own) this.sql.exec('DELETE FROM share_codes WHERE doc = ?', doc);
     let code = randomDigits(6);
     while (this.sql.exec('SELECT 1 FROM share_codes WHERE code = ?', code).toArray().length) code = randomDigits(6);
-    this.sql.exec('INSERT INTO share_codes (code, doc, expires) VALUES (?, ?, ?)', code, doc, expires);
+    this.sql.exec('INSERT INTO share_codes (code, doc, expires, key_hash) VALUES (?, ?, ?, ?)', code, doc, expires, keyHash);
     return { code, expires };
   }
 
-  /** Dokument zu einem gültigen Code, sonst null. */
-  lookupShareCode(code: string): string | null {
+  /** Dokument zu einem gültigen Code (samt Schlüssel-Hash), sonst null. */
+  lookupShareCode(code: string): { doc: string; keyHash: string } | null {
     if (!/^\d{6}$/.test(code)) return null;
-    const row = this.sql.exec('SELECT doc FROM share_codes WHERE code = ? AND expires > ?', code, Date.now()).toArray()[0];
-    return row ? (row.doc as string) : null;
+    const row = this.sql.exec('SELECT doc, key_hash FROM share_codes WHERE code = ? AND expires > ?', code, Date.now()).toArray()[0];
+    return row ? { doc: row.doc as string, keyHash: (row.key_hash as string) || '' } : null;
   }
 
   /** Darf diese IP gerade einen Code aus „Teilen“ probieren? */
@@ -186,14 +194,18 @@ export class Registry extends DurableObject<Env> {
   // ── Eingang fürs Admin-Konto ────────────────────────────────────────────
 
   sendToAdmin(d: InboxDoc) {
-    this.sql.exec('INSERT OR REPLACE INTO inbox (id, title, edit_key, owner_key, at) VALUES (?, ?, ?, ?, ?)', d.id, d.title, d.editKey, d.ownerKey, d.at);
+    const kind = d.kind && d.kind !== 'md' ? d.kind : '';
+    this.sql.exec('INSERT OR REPLACE INTO inbox (id, title, edit_key, owner_key, at, kind) VALUES (?, ?, ?, ?, ?, ?)', d.id, d.title, d.editKey, d.ownerKey, d.at, kind);
   }
 
   /** Alles aus dem Eingang (und leeren). */
   takeInbox(): InboxDoc[] {
     const rows = this.sql.exec('SELECT * FROM inbox ORDER BY at').toArray();
     this.sql.exec('DELETE FROM inbox');
-    return rows.map(r => ({ id: r.id as string, title: r.title as string, editKey: r.edit_key as string, ownerKey: (r.owner_key as string) || null, at: r.at as number }));
+    return rows.map(r => ({
+      id: r.id as string, title: r.title as string, editKey: r.edit_key as string,
+      ownerKey: (r.owner_key as string) || null, at: r.at as number, kind: (r.kind as string) || '',
+    }));
   }
 
   // ── Memos-Umzug ───────────────────────────────────────────────────────────

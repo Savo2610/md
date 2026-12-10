@@ -8,8 +8,9 @@ const MAX_REDIRECTS = 4;
 
 /** Keine IP-Adressen und keine lokalen Namen. */
 function publicHost(host: string): boolean {
-  if (/^[\d.]+$|^\[|:/.test(host) || !host.includes('.')) return false;
-  return !/(^|\.)(localhost|local|internal|lan|home\.arpa)$/i.test(host);
+  const h = host.replace(/\.+$/, '');
+  if (/^[\d.]+$|^\[|:/.test(h) || !h.includes('.')) return false;
+  return !/(^|\.)(localhost|local|internal|lan|home\.arpa)$/i.test(h);
 }
 
 function validTarget(raw: string, base?: URL): URL | null {

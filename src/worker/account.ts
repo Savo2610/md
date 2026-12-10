@@ -179,6 +179,7 @@ export class Account extends DurableObject<Env> {
 
   remove(id: string) {
     this.sql.exec('DELETE FROM docs WHERE id = ?', id);
+    this.sql.exec('UPDATE memos SET doc = NULL WHERE doc = ?', id);
   }
 
   /** Dokument hat eine neue Adresse: Eintrag samt Tags mitnehmen. */
@@ -186,6 +187,7 @@ export class Account extends DurableObject<Env> {
     const old = this.get(from);
     if (!old) return;
     this.sql.exec('DELETE FROM docs WHERE id = ?', from);
+    this.sql.exec('UPDATE memos SET doc = ? WHERE doc = ?', to, from);
     const existing = this.get(to);
     this.write({ ...old, id: to, editKey: old.editKey || existing?.editKey || null, ownerKey: old.ownerKey || existing?.ownerKey || null, tags: old.tags.length ? old.tags : existing?.tags || [] });
   }
@@ -238,10 +240,16 @@ export class Account extends DurableObject<Env> {
 
   /** Platz für einen Anhang eintragen. false, wenn das Konto voll ist. */
   reserveFile(name: string, size: number, type: string): boolean {
+    if (!Number.isInteger(size) || size <= 0) return false;
     const used = this.sql.exec('SELECT COALESCE(SUM(size), 0) AS b FROM memo_files').one().b as number;
     if (used + size > MAX_FILES_TOTAL) return false;
     this.sql.exec('INSERT INTO memo_files (name, size, type, created) VALUES (?, ?, ?, ?)', name, size, type, Date.now());
     return true;
+  }
+
+  /** Gibt einen reservierten Anhang wieder frei, falls der R2-Upload scheitert. */
+  releaseFile(name: string) {
+    this.sql.exec('DELETE FROM memo_files WHERE name = ?', name);
   }
 
   hasFile(name: string): boolean {

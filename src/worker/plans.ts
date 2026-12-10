@@ -19,7 +19,7 @@ import { currentUser, type User } from './auth';
 import { canEdit, canEditWith, normalizeId } from './access';
 import { resolveDoc, type Env } from './env';
 import { INBOX, INBOX_NAME } from './agents';
-import { fail, ip, json, readJson } from './http';
+import { fail, ip, json, readJson, sameOrigin } from './http';
 import { createForAgent, isProblem, type Created, type Problem } from './create';
 import { linkOrigin, parseRef, planUrl } from './links';
 
@@ -63,9 +63,10 @@ export async function plansApi(req: Request, env: Env, parts: string[]): Promise
   if (parts[1] === 'act' && method === 'POST') {
     const { success } = await env.UPLOAD_LIMIT.limit({ key: `plan:${ip(req)}` });
     if (!success) return fail(429, 'Zu viele Anfragen. Bitte kurz warten.');
+    const user = await currentUser(req, env);
+    if (user && !sameOrigin(req)) return fail(403, 'Fremde Herkunft.');
     const body = await readJson<PlanActionInput & { token: string }>(req);
     const token = typeof body.token === 'string' && /^[\w-]{16,64}$/.test(body.token) ? body.token : '';
-    const user = await currentUser(req, env);
     const pids = [...(user ? [await userPid(user, env)] : []), ...(token ? [await guestPid(token)] : [])];
     const editKey = req.headers.get('x-edit-key');
     const editor = !!editKey && (await stub.checkKey(editKey));
@@ -74,10 +75,13 @@ export async function plansApi(req: Request, env: Env, parts: string[]): Promise
     if (!['signup', 'unsign', 'vote', 'rename', 'comment', 'uncomment'].includes(String(body.type))) return fail(400, 'Unbekannte Aktion.');
     if (body.type === 'rename' && !pids.length) return fail(400, 'Schlüssel fehlt.');
     // Planer tragen andere ein: jede Eintragung bekommt eine eigene Kennung.
-    const act = editor && body.type === 'signup' ? [`a${randomId(12)}`] : pids;
+    // Auch bei Kommentar/Abstimmung ohne Browser-Token keine leere Kennung erzeugen.
+    const act = editor && (body.type === 'signup' || (!pids.length && (body.type === 'comment' || body.type === 'vote')))
+      ? [`a${randomId(12)}`]
+      : pids;
     // Umbenennen betrifft nur die eigenen Einträge, auch für Planer.
     const asEditor = editor && body.type !== 'rename' && body.type !== 'comment';
-    const r = await stub.planAction(JSON.stringify(body), body.type === 'rename' || body.type === 'comment' ? pids : act, asEditor);
+    const r = await stub.planAction(JSON.stringify(body), body.type === 'rename' ? pids : act, asEditor);
     if (!r.ok) return fail(r.status || 409, r.error || "Ging nicht.");
     return json(r);
   }

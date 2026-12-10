@@ -37,13 +37,15 @@ export async function serveFile(req: Request, bucket: R2Bucket, key: string, nam
   }
 
   if (!('body' in obj)) return new Response(null, { status: 304, headers });
-  if (ranged && obj.range) {
+  if (ranged && obj.range && obj.size > 0) {
     const r = obj.range as { offset?: number; length?: number; suffix?: number };
-    const offset = r.suffix !== undefined ? obj.size - r.suffix : r.offset ?? 0;
-    const length = r.length ?? obj.size - offset;
-    headers.set('content-range', `bytes ${offset}-${offset + length - 1}/${obj.size}`);
-    headers.set('content-length', String(length));
-    return new Response(obj.body, { status: 206, headers });
+    const offset = r.suffix !== undefined ? Math.max(0, obj.size - r.suffix) : Math.max(0, r.offset ?? 0);
+    const length = Math.min(r.length ?? obj.size - offset, obj.size - offset);
+    if (length > 0) {
+      headers.set('content-range', `bytes ${offset}-${offset + length - 1}/${obj.size}`);
+      headers.set('content-length', String(length));
+      return new Response(obj.body, { status: 206, headers });
+    }
   }
   return new Response(obj.body, { headers });
 }

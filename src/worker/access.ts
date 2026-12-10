@@ -75,7 +75,7 @@ export async function turnstileOk(env: Env, token: unknown, remoteip: string): P
   body.append('response', token);
   body.append('remoteip', remoteip);
   try {
-    const res = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', { method: 'POST', body });
+    const res = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', { method: 'POST', body, signal: AbortSignal.timeout(10_000) });
     const data = await res.json<{ success?: boolean }>();
     return data.success === true;
   } catch (err) {

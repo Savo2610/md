@@ -10,7 +10,7 @@
 // Werkzeuge selbst stehen bei ihrer Art (docs.ts, plans.ts, packs.ts, forms.ts).
 
 import type { Env } from './env';
-import { json } from './http';
+import { json, readText } from './http';
 import { linkOrigin } from './links';
 import { callDocTool, DOC_TOOLS } from './docs';
 import { callPlanTool, PLAN_TOOLS } from './plans';
@@ -49,12 +49,16 @@ const INSTRUCTIONS = `md.veerka.mp: shareable links without an account. Markdown
 interface RpcRequest { jsonrpc?: string; id?: string | number | null; method?: string; params?: Record<string, unknown> }
 
 const MAX_BATCH = 20;
+const MAX_MCP_BODY = 2 * 1024 * 1024;
 
 export async function mcp(req: Request, env: Env): Promise<Response> {
   if (req.method === 'GET' || req.method === 'DELETE') return new Response('No event stream: use POST (Streamable HTTP without session).', { status: 405, headers: { allow: 'POST' } });
   if (req.method !== 'POST') return new Response(null, { status: 405, headers: { allow: 'POST' } });
-  const body = await req.json<RpcRequest | RpcRequest[]>().catch(() => null);
-  if (!body) return json({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }, 400);
+  const raw = await readText(req, MAX_MCP_BODY);
+  if (raw === null) return json({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Request body too large.' } }, 413);
+  let body: RpcRequest | RpcRequest[] | null = null;
+  try { body = JSON.parse(raw); } catch { body = null; }
+  if (!body || typeof body !== 'object') return json({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }, 400);
   const list = Array.isArray(body) ? body : [body];
   if (list.length > MAX_BATCH) return json({ jsonrpc: '2.0', id: null, error: { code: -32600, message: `At most ${MAX_BATCH} requests per batch.` } }, 400);
   const out = (await Promise.all(list.map(m => handleRpc(req, env, m)))).filter(Boolean);

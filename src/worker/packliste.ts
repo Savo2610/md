@@ -240,12 +240,17 @@ export async function packUmzug(req: Request, env: Env): Promise<Response> {
     let info = await stub.info();
     if (info.movedTo) { id = info.movedTo; stub = docStub(env, id); info = await stub.info(); }
     if (info.trashed) continue;
+    if (info.exists && info.kind !== 'pack') continue;
     let editKey: string | null = null;
     let ownerKey: string | null = null;
     let created = false;
     if (!info.exists) {
       editKey = await stub.create(id, '', undefined, 'pack', packState(l));
       if (editKey) { ownerKey = await stub.ownerKey(); created = true; }
+      else {
+        info = await stub.info();
+        if (info.trashed || !info.exists || info.kind !== 'pack') continue;
+      }
     }
     editKey ??= await stub.getEditKey();
     if (!editKey) continue;

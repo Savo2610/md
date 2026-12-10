@@ -19,10 +19,16 @@ export function redirect(location: string, status = 302, setCookies: string[] = 
 /** Weiterleitung eines umbenannten Dokuments auf seine neue Adresse. */
 export const moved = (to: string, suffix: string) => redirect(`/${encodeURIComponent(to)}${suffix}`, 301);
 
-/** JSON-Body oder {} (kaputter oder fehlender Body zählt als leer). */
-export async function readJson<T extends object>(req: Request): Promise<Partial<T>> {
-  const data = await req.json<unknown>().catch(() => null);
-  return data && typeof data === 'object' ? (data as Partial<T>) : {};
+/** JSON-Body oder {} (kaputter, fehlender oder zu großer Body zählt als leer). */
+export async function readJson<T extends object>(req: Request, maxBytes = 2 * 1024 * 1024): Promise<Partial<T>> {
+  const raw = await readText(req, maxBytes);
+  if (!raw) return {};
+  try {
+    const data: unknown = JSON.parse(raw);
+    return data && typeof data === 'object' ? (data as Partial<T>) : {};
+  } catch {
+    return {};
+  }
 }
 
 export const ip = (req: Request) => req.headers.get('cf-connecting-ip') || 'local';

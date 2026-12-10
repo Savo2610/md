@@ -56,8 +56,14 @@ export async function currentUser(req: Request, env: Env): Promise<User | null> 
 
 /** Nur Pfade auf dieser Seite, keine fremden Adressen (//evil.com, /\evil.com). */
 function safeNext(raw: string | null): string {
-  if (!raw || !raw.startsWith('/') || raw.startsWith('//') || raw.startsWith('/\\') || raw.startsWith('/auth/')) return '/home';
-  return raw.slice(0, 500);
+  if (!raw || raw.length > 500 || !raw.startsWith('/') || raw.startsWith('//') || /[\x00-\x1f\x7f\\]/.test(raw)) return '/home';
+  try {
+    const u = new URL(raw, 'https://md.invalid');
+    if (u.origin !== 'https://md.invalid' || u.pathname.startsWith('/auth/')) return '/home';
+    return `${u.pathname}${u.search}${u.hash}`;
+  } catch {
+    return '/home';
+  }
 }
 
 const errorPage = (msg: string, status = 400) =>
@@ -112,7 +118,7 @@ export async function auth(req: Request, env: Env, url: URL): Promise<Response> 
 
   if (action === 'callback') {
     const pending = await readToken<{ state: string; nonce: string; verifier: string; next: string }>(env.SESSION_SECRET, cookies(req)[OAUTH_COOKIE], 'oauth');
-    if (url.searchParams.get('error')) return redirect(pending?.next || '/home', 302, [cookie(req, OAUTH_COOKIE, '', 0)]);
+    if (url.searchParams.get('error')) return redirect(safeNext(pending?.next ?? null), 302, [cookie(req, OAUTH_COOKIE, '', 0)]);
     if (!pending || pending.state !== url.searchParams.get('state')) {
       return errorPage('Die Anmeldung ist abgelaufen oder wurde in einem anderen Fenster begonnen. Bitte noch einmal versuchen.');
     }
@@ -150,7 +156,7 @@ export async function auth(req: Request, env: Env, url: URL): Promise<Response> 
       email: claims.email_verified === true ? String(claims.email || '') : '',
       name: String(claims.name || claims.given_name || claims.email || ''),
       picture: typeof claims.picture === 'string' && claims.picture.startsWith('https://') ? claims.picture : '',
-    }, pending.next);
+    }, safeNext(pending.next));
   }
 
   return new Response('Nicht gefunden', { status: 404 });

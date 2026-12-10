@@ -29,6 +29,7 @@ export const MAX_TASKS = 30;
 export const MAX_OPTIONS = 40;
 export const MAX_NEED = 99;
 export const MAX_SIGNUPS = 6000;
+export const MAX_VOTES = 6000;
 export const MAX_NAME = 60;
 const MAX_TITLE = 120;
 const MAX_NOTE = 2000;
@@ -556,14 +557,20 @@ export function applyAction(doc: Y.Doc, a: PlanActionInput, pids: string[], edit
     }
     const key = `${block.id}|${vpid}`;
     if (!Object.keys(picks).length) votes.delete(key);
-    else votes.set(key, { block: block.id, pid: vpid, name, at: votes.get(key)?.at || Date.now(), picks, by });
+    else {
+      if (!votes.has(key) && votes.size >= MAX_VOTES) return { ok: false, error: 'Der Plan ist voll.' };
+      votes.set(key, { block: block.id, pid: vpid, name, at: votes.get(key)?.at || Date.now(), picks, by });
+    }
     return { ok: true, id: vpid };
   }
   const key = `${block.id}|${pid}`;
   // Alte Antworten derselben Person unter anderer Kennung (vor dem Anmelden) ersetzen.
   for (const p of pids.slice(1)) votes.delete(`${block.id}|${p}`);
   if (!Object.keys(picks).length) votes.delete(key);
-  else votes.set(key, { block: block.id, pid, name, at: votes.get(key)?.at || Date.now(), picks });
+  else {
+    if (!votes.has(key) && votes.size >= MAX_VOTES) return { ok: false, error: 'Der Plan ist voll.' };
+    votes.set(key, { block: block.id, pid, name, at: votes.get(key)?.at || Date.now(), picks });
+  }
   return { ok: true };
 }
 
