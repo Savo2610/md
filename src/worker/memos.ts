@@ -1,14 +1,17 @@
-// Memos: private Kurznotizen eines Kontos (/memos, /api/me/memos/…, /m/<datei>).
+// Memos: private Kurznotizen eines Kontos (/memos, /api/me/memos/…, /m/<datei>)
+// sowie MCP-Werkzeuge (list_memos, create_memo, edit_memo, delete_memo).
 //
-// Memos sind pro Konto privat: Es gibt keinen Zugriff darauf über Admin,
-// API-Schlüssel oder die Übersicht. Inhalte und Koordinaten stehen nie in
-// Adressen (die landen in den Logs).
+// Memos sind pro Konto privat: Zugriff nur über das eigene Sitzungs-Cookie
+// oder einen persönlichen Konto-Schlüssel (Authorization: Bearer mdt_…),
+// niemals über Admin, den globalen API-Schlüssel oder die Übersicht.
+// Inhalte und Koordinaten stehen nie in Adressen (die landen in den Logs).
 
 import { render } from '../shared/render';
 import { toFunk } from '../shared/funk';
+import { tagsOf } from '../shared/tags';
 import { titleOf } from '../shared/title';
 import { randomId, randomToken } from './crypto';
-import { currentUser, type User } from './auth';
+import { bearerUser, currentUser, memoUser, type User } from './auth';
 import { FILE_NAME, MAX_FILE, MAX_MEMO, MEMO_ID, type Memo } from './account';
 import { accountStub, docStub, registry, type Env } from './env';
 import { ratesFor } from './fx';
@@ -55,39 +58,40 @@ function extOf(name: string, type: string): string {
   return fromName || EXT_OF_TYPE[type] || 'bin';
 }
 
-/** GET /m/<datei>: Anhang ausliefern, nur an das eigene Konto. */
+/** GET /m/<datei>: Anhang ausliefern, nur an das eigene Konto (Cookie oder persönlicher Schlüssel). */
 export async function memoFile(req: Request, env: Env, name: string): Promise<Response> {
   if (!FILE_NAME.test(name)) return notFound();
-  const user = await currentUser(req, env);
-  if (!user) return notFound();
-  return (await serveFile(req, env.IMAGES, memoFileKey(env, user.sub, name), name, 'private, max-age=31536000, immutable')) ?? notFound();
+  const auth = await memoUser(req, env);
+  if (!auth) return notFound();
+  return (await serveFile(req, env.IMAGES, memoFileKey(env, auth.user.sub, name), name, 'private, max-age=31536000, immutable')) ?? notFound();
 }
 
 // ── Seite ───────────────────────────────────────────────────────────────────
 
+type SyncedMemo = Memo & { docTitle?: string };
+
 /**
- * Memos samt HTML. Verknüpfte Memos zeigen den aktuellen Stand ihres
- * Dokuments (das ist die Quelle); der Text im Memo wird nachgezogen. Ist das
- * Dokument weg oder im Papierkorb, bleibt das Memo mit seiner letzten Kopie
- * stehen und die Verknüpfung fällt weg.
+ * Verknüpfte Memos mit dem Stand ihres Dokuments abgleichen (das Dokument ist
+ * die Quelle); der Text im Memo wird nachgezogen. Ist das Dokument weg oder im
+ * Papierkorb, bleibt das Memo mit seiner letzten Kopie stehen und die
+ * Verknüpfung fällt weg.
  */
-async function linkedMemos(env: Env, acc: AccountStub, list: Memo[]): Promise<MemoOut[]> {
-  await ratesFor(list.map(m => m.text));
+async function syncLinkedMemos(env: Env, acc: AccountStub, list: Memo[]): Promise<SyncedMemo[]> {
   return Promise.all(list.map(async m => {
-    if (!m.doc) return memoOut(m);
+    if (!m.doc) return m;
     let doc = m.doc;
     let stub = docStub(env, doc);
     let info = await stub.info(true);
     if (info.movedTo) { doc = info.movedTo; stub = docStub(env, doc); info = await stub.info(true); }
     if (!info.exists || info.trashed) {
       await acc.setMemoDoc(m.id, null);
-      return memoOut({ ...m, doc: null });
+      return { ...m, doc: null };
     }
     const direct = await acc.get(doc);
     const entry = direct ?? (doc !== m.doc ? await acc.get(m.doc) : null);
     if (!(await stub.checkKey(entry?.editKey ?? null))) {
       await acc.setMemoDoc(m.id, null);
-      return memoOut({ ...m, doc: null });
+      return { ...m, doc: null };
     }
     if (doc !== m.doc) {
       if (!direct) await acc.rename(m.doc, doc);
@@ -95,8 +99,57 @@ async function linkedMemos(env: Env, acc: AccountStub, list: Memo[]): Promise<Me
     }
     if (info.markdown !== m.text && info.markdown.trim()) await acc.syncMemoText(m.id, info.markdown, info.updated || Date.now());
     const text = info.markdown.trim() ? info.markdown : m.text;
-    return { ...m, doc, text, html: render(text).html, docTitle: info.title || doc };
+    return { ...m, doc, text, docTitle: info.title || doc };
   }));
+}
+
+/** Memos samt gerendertem HTML. */
+async function linkedMemos(env: Env, acc: AccountStub, list: Memo[]): Promise<MemoOut[]> {
+  const synced = await syncLinkedMemos(env, acc, list);
+  await ratesFor(synced.map(m => m.text));
+  return synced.map(m => ({ ...m, html: render(m.text).html }));
+}
+
+/**
+ * Textänderung eines Memos speichern; bei verknüpftem Dokument auch dort
+ * hineinschreiben (das Dokument ist die Quelle).
+ */
+async function saveMemoEdit(env: Env, user: User, acc: AccountStub, id: string, text: string, ctx: ExecutionContext): Promise<SyncedMemo | null> {
+  const { memo, orphans } = await acc.editMemo(id, text);
+  ctx.waitUntil(deleteMemoFiles(env, user.sub, orphans));
+  if (!memo) return null;
+  if (!memo.doc) return memo;
+  let doc = memo.doc;
+  let stub = docStub(env, doc);
+  const info = await stub.info();
+  if (info.movedTo) { doc = info.movedTo; stub = docStub(env, doc); }
+  const direct = await acc.get(doc);
+  const entry = direct ?? (doc !== memo.doc ? await acc.get(memo.doc) : null);
+  if (!(await stub.checkKey(entry?.editKey ?? null))) {
+    await acc.setMemoDoc(id, null);
+    return { ...memo, doc: null };
+  }
+  if (doc !== memo.doc) {
+    if (!direct) await acc.rename(memo.doc, doc);
+    await acc.setMemoDoc(id, doc);
+  }
+  if (!(await stub.replace(text))) {
+    await acc.setMemoDoc(id, null);
+    return { ...memo, doc: null };
+  }
+  const [out] = await syncLinkedMemos(env, acc, [{ ...memo, doc }]);
+  return out;
+}
+
+/** Memos nach Suchbegriff und #tag filtern und seitenweise zurückgeben. */
+function filterMemos<T extends Memo>(list: T[], opts: { q?: string; tag?: string; limit?: number; offset?: number }) {
+  const q = (opts.q || '').trim().toLowerCase();
+  const tag = (opts.tag || '').replace(/^#+/, '').trim().toLowerCase();
+  const matched = list.filter(m => (!q || m.text.toLowerCase().includes(q)) && (!tag || tagsOf(m.text).some(t => t.toLowerCase() === tag)));
+  const offset = Math.max(0, Math.floor(opts.offset || 0));
+  const limit = opts.limit && opts.limit > 0 ? Math.min(200, Math.floor(opts.limit)) : matched.length;
+  const items = matched.slice(offset, offset + limit);
+  return { items, total: matched.length, hasMore: offset + items.length < matched.length };
 }
 
 /** GET /memos */
@@ -130,19 +183,34 @@ export async function queueAdminMemos(req: Request, env: Env): Promise<Response>
 
 // ── API: /api/me/memos/… ────────────────────────────────────────────────────
 
-export async function memosApi(req: Request, env: Env, user: User, parts: string[], ctx: ExecutionContext): Promise<Response> {
+export async function memosApi(req: Request, env: Env, user: User, parts: string[], ctx: ExecutionContext, via: 'bearer' | 'cookie' = 'cookie'): Promise<Response> {
   const acc = accountStub(env, user.sub);
   const method = req.method;
 
   if (!parts.length) {
-    if (method === 'GET') return json({ memos: await linkedMemos(env, acc, await acc.memos()) });
+    if (method === 'GET') {
+      const sp = new URL(req.url).searchParams;
+      const q = sp.get('q') || '';
+      const tag = sp.get('tag') || '';
+      const limit = sp.has('limit') ? Number(sp.get('limit')) : 0;
+      const offset = sp.has('offset') ? Number(sp.get('offset')) : 0;
+      const all = await syncLinkedMemos(env, acc, await acc.memos());
+      if (q || tag || sp.has('limit') || sp.has('offset')) {
+        const { items, total, hasMore } = filterMemos(all, { q, tag, limit: limit > 0 ? limit : undefined, offset });
+        await ratesFor(items.map(m => m.text));
+        return json({ memos: items.map(memoOut), total, hasMore });
+      }
+      await ratesFor(all.map(m => m.text));
+      return json({ memos: all.map(memoOut) });
+    }
     if (method === 'POST') {
-      const b = await readJson<{ id: string; text: string; created: number }>(req);
+      const b = await readJson<{ id?: unknown; text: string; created: number }>(req);
       const text = cleanText(b.text);
-      if (typeof b.id !== 'string' || !MEMO_ID.test(b.id)) return fail(400, 'Ungültige ID.');
+      const id = b.id === undefined || b.id === '' ? randomToken(12) : b.id;
+      if (typeof id !== 'string' || !MEMO_ID.test(id)) return fail(400, 'Ungültige ID.');
       if (!text) return fail(400, 'Leeres Memo.');
       if (text.length > MAX_MEMO) return fail(413, 'Memo zu lang.');
-      const m = await acc.addMemo(b.id, text, typeof b.created === 'number' ? b.created : undefined);
+      const m = await acc.addMemo(id, text, typeof b.created === 'number' ? b.created : undefined);
       if (!m) return fail(507, 'Zu viele Memos.');
       return json(memoOut(m), 201);
     }
@@ -154,42 +222,28 @@ export async function memosApi(req: Request, env: Env, user: User, parts: string
   const id = parts[0];
   if (!MEMO_ID.test(id || '')) return fail(404, 'Unbekannt.');
   if (parts.length === 2 && method === 'POST') {
-    if (parts[1] === 'funk') return funkMemo(env, user, acc, id);
+    if (parts[1] === 'funk') {
+      if (via !== 'cookie') return fail(403, 'Nur im Browser möglich.');
+      return funkMemo(env, user, acc, id);
+    }
     if (parts[1] === 'doc') return memoToDoc(env, user, acc, id, ctx);
   }
   if (parts.length !== 1) return fail(404, 'Unbekannt.');
 
+  if (method === 'GET') {
+    const m = await acc.getMemo(id);
+    if (!m) return fail(404, 'Memo nicht gefunden.');
+    const [out] = await linkedMemos(env, acc, [m]);
+    return json(out);
+  }
   if (method === 'PUT') {
     const text = cleanText((await readJson<{ text: string }>(req)).text);
     if (!text) return fail(400, 'Leeres Memo.');
     if (text.length > MAX_MEMO) return fail(413, 'Memo zu lang.');
-    const { memo, orphans } = await acc.editMemo(id, text);
-    ctx.waitUntil(deleteMemoFiles(env, user.sub, orphans));
-    if (!memo) return fail(404, 'Memo nicht gefunden.');
-    // Verknüpft (z. B. Aufgabe abgehakt): ins Dokument schreiben, das ist die Quelle.
-    if (memo.doc) {
-      let doc = memo.doc;
-      let stub = docStub(env, doc);
-      const info = await stub.info();
-      if (info.movedTo) { doc = info.movedTo; stub = docStub(env, doc); }
-      const direct = await acc.get(doc);
-      const entry = direct ?? (doc !== memo.doc ? await acc.get(memo.doc) : null);
-      if (!(await stub.checkKey(entry?.editKey ?? null))) {
-        await acc.setMemoDoc(id, null);
-        return json(memoOut({ ...memo, doc: null }));
-      }
-      if (doc !== memo.doc) {
-        if (!direct) await acc.rename(memo.doc, doc);
-        await acc.setMemoDoc(id, doc);
-      }
-      if (!(await stub.replace(text))) {
-        await acc.setMemoDoc(id, null);
-        return json(memoOut({ ...memo, doc: null }));
-      }
-      const [out] = await linkedMemos(env, acc, [{ ...memo, doc }]);
-      return json(out);
-    }
-    return json(memoOut(memo));
+    const out = await saveMemoEdit(env, user, acc, id, text, ctx);
+    if (!out) return fail(404, 'Memo nicht gefunden.');
+    await ratesFor([out.text]);
+    return json(memoOut(out));
   }
   if (method === 'DELETE') {
     ctx.waitUntil(deleteMemoFiles(env, user.sub, await acc.deleteMemo(id)));
@@ -348,4 +402,157 @@ async function memoToDoc(env: Env, user: User, acc: AccountStub, id: string, ctx
   const { orphans } = await acc.editMemo(id, text);
   ctx.waitUntil(deleteMemoFiles(env, user.sub, orphans));
   return json({ doc: docId, url: `/${encodeURIComponent(docId)}`, editKey, ownerKey }, 201);
+}
+
+// ── MCP ─────────────────────────────────────────────────────────────────────
+
+const AUTH_HINT = (origin: string) =>
+  `Personal account token required. Sign in at ${origin}/memos, open the account menu → "API-Schlüssel", create a token, and send it as "Authorization: Bearer <token>".`;
+
+const mcpMemo = (m: SyncedMemo, origin: string) => ({
+  id: m.id,
+  text: m.text,
+  tags: tagsOf(m.text),
+  created: new Date(m.created).toISOString(),
+  updated: new Date(m.updated).toISOString(),
+  ...(m.doc ? { doc: m.doc, docUrl: `${origin}/${encodeURIComponent(m.doc)}` } : {}),
+});
+
+/** Gezielte Änderungen an einem Memo-Text (alles oder nichts, wie Doc.editText). */
+function applyMemoEdits(current: string, edits: unknown[]): string {
+  if (!edits.length) throw new Error('No edits.');
+  let s = current;
+  for (const [i, e] of edits.entries()) {
+    const edit = (e && typeof e === 'object' ? e : {}) as { find?: unknown; replace?: unknown; append?: unknown };
+    if (typeof edit.append === 'string') {
+      const sep = !s || s.endsWith('\n') || edit.append.startsWith('\n') ? '' : '\n';
+      s += sep + edit.append;
+      continue;
+    }
+    if (typeof edit.find !== 'string' || !edit.find || typeof edit.replace !== 'string') {
+      throw new Error(`Edit ${i + 1}: needs "find" and "replace" (or "append").`);
+    }
+    const at = s.indexOf(edit.find);
+    if (at < 0) throw new Error(`Edit ${i + 1}: "find" text not found. Read the memo again (list_memos).`);
+    if (s.indexOf(edit.find, at + 1) >= 0) throw new Error(`Edit ${i + 1}: "find" text occurs more than once. Include more surrounding text.`);
+    s = s.slice(0, at) + edit.replace + s.slice(at + edit.find.length);
+  }
+  return cleanText(s);
+}
+
+export const MEMO_TOOLS = [
+  {
+    name: 'list_memos',
+    description: 'List or search private memos in the signed-in account (newest first). Requires a personal account token (Authorization: Bearer mdt_…), created in the account menu on md.veerka.mp/memos.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Case-insensitive text search' },
+        tag: { type: 'string', description: 'Filter by #tag (with or without leading #)' },
+        limit: { type: 'integer', minimum: 1, maximum: 200, description: 'Max memos to return (default 50)' },
+        offset: { type: 'integer', minimum: 0, description: 'Skip the first N matching memos' },
+      },
+    },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: 'create_memo',
+    description: 'Create a new private memo in the signed-in account. Supports Markdown, task lists (- [ ]), inline #tags, and calculations ending in "=". Requires a personal account token (Authorization: Bearer mdt_…).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        text: { type: 'string', description: 'Memo text (Markdown, optional #tags, - [ ] tasks)' },
+      },
+      required: ['text'],
+    },
+  },
+  {
+    name: 'edit_memo',
+    description: 'Edit a private memo by id. Either replace the full text with `text`, or send `edits` applied in order (all or nothing): {"find": "exact text", "replace": "new text"} (must occur once) or {"append": "text"} (added on a new line at the end). Useful for ticking off tasks (- [ ] → - [x]). Requires a personal account token.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Memo id (from list_memos or create_memo)' },
+        text: { type: 'string', description: 'New full text (replaces everything)' },
+        edits: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: { find: { type: 'string' }, replace: { type: 'string' }, append: { type: 'string' } },
+          },
+        },
+      },
+      required: ['id'],
+    },
+  },
+  {
+    name: 'delete_memo',
+    description: 'Permanently delete a private memo by id (and any attachments only used by it). If the memo was linked to a shared document, the document itself is kept. Requires a personal account token.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Memo id to delete' },
+      },
+      required: ['id'],
+    },
+    annotations: { destructiveHint: true },
+  },
+];
+
+export async function callMemoTool(req: Request, env: Env, origin: string, name: string, args: Record<string, unknown>, ctx: ExecutionContext): Promise<Record<string, unknown>> {
+  const user = await bearerUser(req, env);
+  if (!user) throw new Error(AUTH_HINT(origin));
+  const acc = accountStub(env, user.sub);
+
+  if (name === 'list_memos') {
+    const all = await syncLinkedMemos(env, acc, await acc.memos());
+    const tagCount = new Map<string, number>();
+    for (const m of all) for (const t of tagsOf(m.text)) tagCount.set(t, (tagCount.get(t) || 0) + 1);
+    const allTags = [...tagCount.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'de')).map(([t]) => t);
+    const limit = typeof args.limit === 'number' && args.limit > 0 ? Math.min(200, Math.floor(args.limit)) : 50;
+    const offset = typeof args.offset === 'number' && args.offset > 0 ? Math.floor(args.offset) : 0;
+    const { items, total, hasMore } = filterMemos(all, {
+      q: typeof args.query === 'string' ? args.query : '',
+      tag: typeof args.tag === 'string' ? args.tag : '',
+      limit,
+      offset,
+    });
+    return { memos: items.map(m => mcpMemo(m, origin)), total, hasMore, allTags };
+  }
+
+  if (name === 'create_memo') {
+    const text = cleanText(args.text);
+    if (!text) throw new Error('Empty memo.');
+    if (text.length > MAX_MEMO) throw new Error(`Memo too long (max ${MAX_MEMO} characters).`);
+    const m = await acc.addMemo(randomToken(12), text);
+    if (!m) throw new Error('Too many memos in this account.');
+    return { ...mcpMemo(m, origin), url: `${origin}/memos` };
+  }
+
+  const id = typeof args.id === 'string' ? args.id.trim() : '';
+  if (!MEMO_ID.test(id)) throw new Error('Invalid memo id.');
+
+  if (name === 'edit_memo') {
+    const hasText = typeof args.text === 'string';
+    const hasEdits = Array.isArray(args.edits);
+    if (hasText === hasEdits) throw new Error('Send either "text" (whole text) or "edits".');
+    const existing = await acc.getMemo(id);
+    if (!existing) throw new Error('Memo not found.');
+    const [synced] = await syncLinkedMemos(env, acc, [existing]);
+    const next = hasText ? cleanText(args.text) : applyMemoEdits(synced.text, args.edits as unknown[]);
+    if (!next) throw new Error('Empty memo.');
+    if (next.length > MAX_MEMO) throw new Error(`Memo too long (max ${MAX_MEMO} characters).`);
+    const out = await saveMemoEdit(env, user, acc, id, next, ctx);
+    if (!out) throw new Error('Memo not found.');
+    return mcpMemo(out, origin);
+  }
+
+  if (name === 'delete_memo') {
+    const existing = await acc.getMemo(id);
+    if (!existing) throw new Error('Memo not found.');
+    ctx.waitUntil(deleteMemoFiles(env, user.sub, await acc.deleteMemo(id)));
+    return { ok: true, id };
+  }
+
+  throw new Error(`Unknown tool "${name}".`);
 }

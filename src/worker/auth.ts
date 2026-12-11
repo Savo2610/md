@@ -13,7 +13,8 @@
 // Lokal ohne Google-Zugang: DEV_LOGIN=1 in .dev.vars meldet sofort als
 // Testkonto an. Nie als Variable in Produktion setzen.
 
-import { b64urlDecode, randomToken, readToken, sha256b64url, signToken } from './crypto';
+import { b64urlDecode, randomToken, readStaticToken, readToken, sha256b64url, signStaticToken, signToken } from './crypto';
+import { MAX_TOKEN_NAME } from './account';
 import { accountStub, type Env } from './env';
 import { fail, json, redirect, sameOrigin } from './http';
 
@@ -28,6 +29,7 @@ const SESSION_COOKIE = 'md_session';
 const OAUTH_COOKIE = 'md_oauth';
 const SESSION_TTL = 180 * 24 * 3600;
 const OAUTH_TTL = 10 * 60;
+export const ACCOUNT_TOKEN_PREFIX = 'mdt_';
 
 function cookies(req: Request): Record<string, string> {
   const out: Record<string, string> = {};
@@ -52,6 +54,50 @@ export async function currentUser(req: Request, env: Env): Promise<User | null> 
   const data = await readToken<User & { role: string }>(env.SESSION_SECRET, token, 'user');
   if (!data || typeof data.sub !== 'string') return null;
   return { sub: data.sub, email: data.email || '', name: data.name || '', picture: data.picture || '' };
+}
+
+/** Trägt die Anfrage einen Bearer-Header (egal ob gültig)? */
+export const hasBearer = (req: Request): boolean => /^Bearer\s+/i.test(req.headers.get('authorization') || '');
+
+/** Persönlichen API-Schlüssel (mdt_…) für ein Konto anlegen. Der Klartext kommt nur hier zurück. */
+export async function createAccountToken(env: Env, user: User, rawName: unknown): Promise<{ id: string; name: string; token: string; created: number } | null> {
+  if (!env.SESSION_SECRET) return null;
+  const clean = typeof rawName === 'string' ? rawName.replace(/\s+/g, ' ').trim().slice(0, MAX_TOKEN_NAME) : '';
+  const name = clean || 'API-Schlüssel';
+  const id = randomToken(6);
+  const body = await signStaticToken(env.SESSION_SECRET, { role: 'pat', sub: user.sub, id, n: randomToken(18) });
+  const token = `${ACCOUNT_TOKEN_PREFIX}${body}`;
+  const hash = await sha256b64url(token);
+  const added = await accountStub(env, user.sub).addToken(id, name, hash);
+  if (!added) return null;
+  return { id: added.id, name: added.name, token, created: added.created };
+}
+
+/** Konto aus einem persönlichen Bearer-Schlüssel (Authorization: Bearer mdt_…), sonst null. */
+export async function bearerUser(req: Request, env: Env): Promise<User | null> {
+  const m = /^Bearer\s+(mdt_\S+)$/i.exec(req.headers.get('authorization') || '');
+  if (!m) return null;
+  const raw = m[1];
+  const data = await readStaticToken<{ role: string; sub: string; id: string }>(env.SESSION_SECRET, raw.slice(ACCOUNT_TOKEN_PREFIX.length), 'pat');
+  if (!data || typeof data.sub !== 'string' || !data.sub || typeof data.id !== 'string' || !data.id) return null;
+  const hash = await sha256b64url(raw);
+  const profile = await accountStub(env, data.sub).verifyToken(data.id, hash);
+  if (!profile) return null;
+  return { sub: data.sub, email: profile.email || '', name: profile.name || '', picture: profile.picture || '' };
+}
+
+/**
+ * Konto für Memos: mit Authorization-Header zählt ausschließlich der
+ * persönliche Schlüssel (kein stilles Zurückfallen auf ein Cookie), sonst das
+ * Sitzungs-Cookie.
+ */
+export async function memoUser(req: Request, env: Env): Promise<{ user: User; via: 'bearer' | 'cookie' } | null> {
+  if (hasBearer(req)) {
+    const user = await bearerUser(req, env);
+    return user ? { user, via: 'bearer' } : null;
+  }
+  const user = await currentUser(req, env);
+  return user ? { user, via: 'cookie' } : null;
 }
 
 /** Nur Pfade auf dieser Seite, keine fremden Adressen (//evil.com, /\evil.com). */

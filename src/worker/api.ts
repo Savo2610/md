@@ -5,8 +5,8 @@ import { MAX_CHARS, SHARE_FOR, docKind } from './doc';
 import { packUmzug } from './packliste';
 import { accountStub, docStub, registry, type Env } from './env';
 import { INBOX_TAG } from './agents';
-import { clearSessionCookie, currentUser } from './auth';
-import type { AccountDoc } from './account';
+import { clearSessionCookie, createAccountToken, currentUser, memoUser } from './auth';
+import { TOKEN_ID, type AccountDoc } from './account';
 import { canEdit, isAdmin, isAdminUser, isOwner, normalizeId, turnstileOk } from './access';
 import { fail, ip, json, origin, readBytes, readJson, readText, sameOrigin } from './http';
 import { fxRates } from './fx';
@@ -241,6 +241,17 @@ async function readMarkdownBody(req: Request): Promise<{ markdown: string; id?: 
 // ── Konto: /api/me/… ────────────────────────────────────────────────────────
 
 async function me(req: Request, env: Env, parts: string[], ctx: ExecutionContext): Promise<Response> {
+  // Memos akzeptieren neben dem Sitzungs-Cookie auch einen persönlichen
+  // Bearer-Schlüssel (für Muse, MCP-Clients, Kurzbefehle …). Alles andere
+  // unter /api/me (Konto löschen, Schlüssel verwalten, Dokumentliste) bleibt
+  // dem Browser-Cookie vorbehalten.
+  if (parts[0] === 'memos') {
+    const auth = await memoUser(req, env);
+    if (!auth) return fail(401, 'Nicht angemeldet.');
+    if (auth.via === 'cookie' && !sameOrigin(req)) return fail(403, 'Fremde Herkunft.');
+    return memosApi(req, env, auth.user, parts.slice(1), ctx, auth.via);
+  }
+
   const user = await currentUser(req, env);
   if (!user) return fail(401, 'Nicht angemeldet.');
   if (!sameOrigin(req)) return fail(403, 'Fremde Herkunft.');
@@ -261,7 +272,22 @@ async function me(req: Request, env: Env, parts: string[], ctx: ExecutionContext
       return json({ ok: true }, 200, { 'set-cookie': clearSessionCookie(req) });
     }
   }
-  if (parts[0] === 'memos') return memosApi(req, env, user, parts.slice(1), ctx);
+  if (parts[0] === 'tokens') {
+    if (parts.length === 1 && req.method === 'GET') return json({ tokens: await acc.listTokens() });
+    if (parts.length === 1 && req.method === 'POST') {
+      if (!env.SESSION_SECRET) return fail(503, 'Auf dem Server fehlt SESSION_SECRET.');
+      const b = await readJson<{ name?: unknown }>(req);
+      const created = await createAccountToken(env, user, b.name);
+      if (!created) return fail(507, 'Höchstens 20 Schlüssel pro Konto.');
+      return json(created, 201);
+    }
+    const tid = parts[1] || '';
+    if (parts.length === 2 && req.method === 'DELETE' && TOKEN_ID.test(tid)) {
+      await acc.revokeToken(tid);
+      return json({ ok: true });
+    }
+    return fail(404, 'Unbekannt.');
+  }
   if (parts[0] !== 'docs') return fail(404, 'Unbekannt.');
 
   if (parts.length === 1 && req.method === 'POST') {

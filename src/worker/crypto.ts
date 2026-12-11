@@ -161,6 +161,27 @@ export async function verifyToken(secret: string | undefined, token: string | nu
   return !!(await readToken(secret, token, 'admin'));
 }
 
+/** Signierter Token ohne Ablaufdatum (Widerruf über die Datenbank, z. B. persönliche API-Schlüssel). */
+export async function signStaticToken(secret: string, data: Record<string, unknown>): Promise<string> {
+  const payload = b64urlEncode(enc.encode(JSON.stringify(data)));
+  const sig = new Uint8Array(await crypto.subtle.sign('HMAC', await hmacKey(secret), enc.encode(payload)));
+  return `${payload}.${b64urlEncode(sig)}`;
+}
+
+/** Inhalt eines gültigen statischen Tokens der Art `role`, sonst null. */
+export async function readStaticToken<T = Record<string, unknown>>(secret: string | undefined, token: string | null | undefined, role: string): Promise<T | null> {
+  if (!secret || !token || !token.includes('.')) return null;
+  const [payload, sig] = token.split('.', 2);
+  const expected = new Uint8Array(await crypto.subtle.sign('HMAC', await hmacKey(secret), enc.encode(payload)));
+  if (!timingSafeEqual(b64urlEncode(expected), sig)) return null;
+  try {
+    const data = JSON.parse(new TextDecoder().decode(b64urlDecode(payload)));
+    return data?.role === role ? data : null;
+  } catch {
+    return null;
+  }
+}
+
 /** PKCE: code_challenge = base64url(SHA-256(verifier)). */
 export async function sha256b64url(input: string): Promise<string> {
   return b64urlEncode(new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(input))));

@@ -519,8 +519,88 @@ if (!LIVE && vars.DEV_LOGIN === '1') {
     ok(d.memos.some(m => m.id === `${mid}-alt` && m.created === 5000), 'Beim Öffnen von /memos landen sie im Admin-Konto');
   }
 
+  // Persönliche API-Schlüssel & Memos über REST + MCP
+  r = await fetch(`${BASE}/api/me/tokens`, { headers: C });
+  ok(r.ok && Array.isArray((await j(r)).tokens), 'GET /api/me/tokens (nur Cookie)');
+  r = await fetch(`${BASE}/api/me/tokens`, { method: 'POST', headers: J, body: JSON.stringify({ name: 'Muse' }) });
+  const tok1 = await j(r);
+  ok(r.status === 201 && tok1.name === 'Muse' && tok1.token.startsWith('mdt_') && tok1.id, 'POST /api/me/tokens legt persönlichen Schlüssel an');
+  const PAT = { authorization: `Bearer ${tok1.token}` };
+  const PATJ = { ...PAT, 'content-type': 'application/json' };
+  r = await fetch(`${BASE}/api/me/tokens`, { headers: C });
+  d = await j(r);
+  ok(d.tokens.some(t => t.id === tok1.id && t.name === 'Muse' && !('token' in t) && !('hash' in t)), 'Liste der Schlüssel enthält weder Klartext noch Hash');
+  r = await fetch(`${BASE}/api/me/tokens`, { headers: PAT });
+  ok(r.status === 401, 'Schlüssel-Verwaltung geht nicht mit Bearer-Schlüssel');
+  r = await fetch(`${BASE}/api/me`, { method: 'DELETE', headers: PAT });
+  ok(r.status === 401, 'Konto löschen geht nicht mit Bearer-Schlüssel');
+  r = await fetch(`${BASE}/api/admin/docs`, { headers: PAT });
+  ok(r.status === 401, 'Persönlicher Schlüssel gilt nicht als Admin');
+  r = await fetch(`${BASE}/api/me/memos`, { headers: { ...C, authorization: 'Bearer mdt_kaputt.sig' } });
+  ok(r.status === 401, 'Kaputter Bearer-Schlüssel fällt nicht still aufs Cookie zurück');
+
+  // REST /api/me/memos mit Bearer (auch ohne ID und fremder Origin)
+  r = await fetch(`${BASE}/api/me/memos`, { method: 'POST', headers: { ...PATJ, origin: 'https://muse.example' }, body: JSON.stringify({ text: 'Einkauf #alltag\n- [ ] Hafermilch' }) });
+  const pm1 = await j(r);
+  ok(r.status === 201 && pm1.id && pm1.text.includes('Hafermilch'), 'POST /api/me/memos per Bearer ohne eigene ID');
+  r = await fetch(`${BASE}/api/me/memos/${pm1.id}`, { headers: PAT });
+  ok(r.ok && (await j(r)).id === pm1.id, 'GET /api/me/memos/<id> per Bearer');
+  r = await fetch(`${BASE}/api/me/memos?q=hafer&tag=Alltag&limit=5`, { headers: PAT });
+  d = await j(r);
+  ok(r.ok && d.total === 1 && d.memos[0].id === pm1.id && d.hasMore === false, 'GET /api/me/memos mit Suche und Tag-Filter');
+  r = await fetch(`${BASE}/api/me/memos/${pm1.id}/funk`, { method: 'POST', headers: PAT });
+  ok(r.status === 403, 'Auf Funk senden bleibt dem Browser-Cookie vorbehalten');
+  r = await fetch(`${BASE}/api/me/memos/files`, { method: 'POST', headers: { ...PAT, 'content-type': 'text/plain', 'x-file-name': 'notiz.txt' }, body: 'Hallo' });
+  const patFile = (await j(r)).url;
+  r = await fetch(`${BASE}${patFile}`, { headers: PAT });
+  ok(r.ok && (await r.text()) === 'Hallo', 'Anhang hochladen und abrufen per Bearer');
+  await fetch(`${BASE}/api/me/memos/${pm1.id}`, { method: 'PUT', headers: PATJ, body: JSON.stringify({ text: `Einkauf #alltag\n[notiz.txt](${patFile})` }) });
+  await fetch(`${BASE}/api/me/memos/${pm1.id}`, { method: 'DELETE', headers: PAT });
+
+  // MCP mit persönlichem Schlüssel (Memos + Dokumente aus einem Connector)
+  const mcpCall = (name, args, headers = {}) => fetch(`${BASE}/mcp`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...headers },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+  }).then(x => x.json());
+  d = await mcpCall('list_memos', {});
+  ok(d.result.isError === true && /API-Schlüssel/.test(d.result.content[0].text), 'MCP list_memos ohne persönlichen Schlüssel → Hinweis');
+  d = await mcpCall('create_memo', { text: 'Reiseplanung #urlaub\n- [ ] Zug buchen' }, PAT);
+  const mm = d.result.structuredContent;
+  ok(!d.result.isError && mm?.id && mm.tags.includes('urlaub') && mm.url.endsWith('/memos'), 'MCP create_memo mit persönlichem Schlüssel');
+  d = await mcpCall('list_memos', { query: 'zug', tag: '#urlaub' }, PAT);
+  ok(!d.result.isError && d.result.structuredContent.memos.some(x => x.id === mm.id) && d.result.structuredContent.allTags.includes('urlaub'), 'MCP list_memos filtert nach Text und Tag');
+  d = await mcpCall('edit_memo', { id: mm.id, edits: [{ find: '- [ ] Zug buchen', replace: '- [x] Zug buchen' }, { append: '- [ ] Hotel prüfen' }] }, PAT);
+  ok(!d.result.isError && d.result.structuredContent.text.includes('- [x] Zug buchen') && d.result.structuredContent.text.includes('- [ ] Hotel prüfen'), 'MCP edit_memo mit find/replace und append');
+  d = await mcpCall('edit_memo', { id: mm.id, edits: [{ find: 'gibtsnicht', replace: 'x' }] }, PAT);
+  ok(d.result.isError === true, 'MCP edit_memo: fehlende Stelle → Fehler');
+  d = await mcpCall('delete_memo', { id: mm.id }, PAT);
+  ok(!d.result.isError && d.result.structuredContent.ok === true, 'MCP delete_memo');
+  d = await mcpCall('delete_memo', { id: mm.id }, PAT);
+  ok(d.result.isError === true, 'MCP delete_memo auf unbekannte ID → Fehler');
+
+  // Dokument per MCP mit persönlichem Schlüssel: klappt ohne 401, landet im Konto, bearbeitbar ohne #edit=
+  const patDocId = `pat-doc-${Date.now().toString(36)}`;
+  d = await mcpCall('create_doc', { id: patDocId, markdown: '# Von Muse\n\nHallo.' }, PAT);
+  ok(!d.result.isError && d.result.structuredContent.id === patDocId, 'MCP create_doc mit persönlichem Schlüssel');
+  d = await mcpCall('edit_doc', { doc: `${BASE}/${patDocId}`, edits: [{ append: 'Nachtrag.' }] }, PAT);
+  ok(!d.result.isError && (await (await fetch(`${BASE}/${patDocId}.md`)).text()).endsWith('Nachtrag.'), 'MCP edit_doc mit persönlichem Schlüssel ohne #edit=');
+  await fetch(`${BASE}/api/docs/${patDocId}`, { method: 'DELETE', headers: API });
+
+  // Widerrufen: sofort ungültig
+  r = await fetch(`${BASE}/api/me/tokens/${tok1.id}`, { method: 'DELETE', headers: C });
+  ok(r.ok, 'DELETE /api/me/tokens/<id> widerruft Schlüssel');
+  r = await fetch(`${BASE}/api/me/memos`, { headers: PAT });
+  ok(r.status === 401, 'Widerrufener Schlüssel → 401 auf REST');
+  d = await mcpCall('list_memos', {}, PAT);
+  ok(d.result.isError === true, 'Widerrufener Schlüssel → Fehler auf MCP');
+
+  // Zweiter Schlüssel wird beim Löschen des Kontos mit ungültig
+  const tok2 = await j(await fetch(`${BASE}/api/me/tokens`, { method: 'POST', headers: J, body: JSON.stringify({ name: 'Rest' }) }));
   r = await fetch(`${BASE}/api/me`, { method: 'DELETE', headers: C });
   ok(r.ok && /md_session=;/.test(r.headers.get('set-cookie') || ''), 'Konto löschen räumt das Cookie weg');
+  r = await fetch(`${BASE}/api/me/memos`, { headers: { authorization: `Bearer ${tok2.token}` } });
+  ok(r.status === 401, 'Konto löschen macht persönliche Schlüssel ungültig');
   r = await fetch(`${BASE}/api/me/memos`, { headers: C });
   ok(r.ok && (await j(r)).memos.length === 0, 'Konto löschen nimmt die Memos mit');
   r = await fetch(`${BASE}/api/me`, { headers: C });
@@ -747,8 +827,8 @@ if (!LIVE && vars.DEV_LOGIN === '1') {
   ok(d.result?.serverInfo?.name === 'md', 'MCP heißt „md“');
   d = await rpc({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
   const names = d.result.tools.map(t => t.name);
-  ok(['create_doc', 'get_doc', 'edit_doc', 'create_plan', 'create_pack', 'create_form', 'get_form_responses'].every(n => names.includes(n)), 'MCP: ein Server für alle Arten');
-  ok(d.result.tools.find(t => t.name === 'get_doc').annotations.readOnlyHint === true && 'id' in d.result.tools.find(t => t.name === 'create_pack').inputSchema.properties, 'MCP: Hinweise und id beim Anlegen');
+  ok(['create_doc', 'get_doc', 'edit_doc', 'create_plan', 'create_pack', 'create_form', 'get_form_responses', 'list_memos', 'create_memo', 'edit_memo', 'delete_memo'].every(n => names.includes(n)), 'MCP: ein Server für alle Arten');
+  ok(d.result.tools.find(t => t.name === 'get_doc').annotations.readOnlyHint === true && d.result.tools.find(t => t.name === 'list_memos').annotations.readOnlyHint === true && d.result.tools.find(t => t.name === 'delete_memo').annotations.destructiveHint === true && 'id' in d.result.tools.find(t => t.name === 'create_pack').inputSchema.properties && !('id' in d.result.tools.find(t => t.name === 'create_memo').inputSchema.properties), 'MCP: Hinweise und id beim Anlegen');
   const mid = `${id}-mcp`;
   d = await call('create_doc', { id: mid, markdown: '# MCP-Test\n\nEins\n\nZwei\n' }, API);
   const mc = d.result.structuredContent;

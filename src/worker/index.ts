@@ -68,16 +68,20 @@
 //   POST   /api/me/docs              Dokumente eintragen/aktualisieren ({ items })
 //   PUT    /api/me/docs/<id>/tags    Tags setzen ({ tags })
 //   DELETE /api/me/docs/<id>         aus der Liste nehmen (Dokument bleibt)
+//   GET    /api/me/tokens            eigene API-Schlüssel (nur Cookie, ohne Klartext)
+//   POST   /api/me/tokens            neuen API-Schlüssel anlegen ({ name? }, nur Cookie)
+//   DELETE /api/me/tokens/<id>       API-Schlüssel widerrufen (nur Cookie)
 //   DELETE /api/me                   Konto samt Liste löschen
 //
-// Memos (memos.ts):
-//   GET    /api/me/memos             Memos ({ memos })
-//   POST   /api/me/memos             Memo anlegen ({ id, text, created? }, ID vom Browser)
+// Memos (memos.ts; Cookie md_session oder Authorization: Bearer mdt_…):
+//   GET    /api/me/memos             Memos ({ memos }, optional ?q=&tag=&limit=&offset=)
+//   POST   /api/me/memos             Memo anlegen ({ text, id?, created? })
+//   GET    /api/me/memos/<id>        einzelnes Memo
 //   PUT    /api/me/memos/<id>        Text ändern ({ text })
 //   DELETE /api/me/memos/<id>        Memo löschen (samt Anhängen, die sonst nirgends vorkommen)
 //   POST   /api/me/memos/files       Anhang hochladen (Rohdaten, Name in X-File-Name), liefert { url: /m/<datei> }
 //   POST   /api/me/memos/geo         Ortsname zu Koordinaten ({ lat, lon }, OpenStreetMap Nominatim)
-//   POST   /api/me/memos/<id>/funk   Memo auf funk.veerka.mp senden (nur Admin-Konto)
+//   POST   /api/me/memos/<id>/funk   Memo auf funk.veerka.mp senden (nur Admin-Konto, nur Cookie)
 //   POST   /api/me/memos/<id>/doc    Memo als md-Dokument (verknüpft), liefert { doc, url }
 //
 // Weitere Domains: memos.veerka.mp → /memos, board.veerka.mp und wb.veerka.mp
@@ -146,7 +150,7 @@ export default {
     if (path === '/llms.txt') return agentGuide(url.hostname === PLAN_HOST || url.hostname === FORM_HOST ? CANONICAL : url.origin);
     if (path === '/mcp') {
       try {
-        return await mcp(req, env);
+        return await mcp(req, env, ctx);
       } catch (err) {
         console.error(err);
         return fail(500, 'Interner Fehler.');

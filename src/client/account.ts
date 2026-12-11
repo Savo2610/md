@@ -5,7 +5,7 @@
 // Konto, samt Bearbeitungsschlüsseln und Tags. Beim ersten Login auf einem
 // Gerät wandert alles, was dort schon in der Liste steht, ins Konto.
 
-import { el, store, recent, toast, docTags, type MenuItem, type Recent } from './ui';
+import { el, store, recent, toast, docTags, dialog, ask, ago, type MenuItem, type Recent } from './ui';
 
 export interface User { name: string; email: string; picture: string }
 
@@ -116,8 +116,99 @@ export function accountItems(): MenuItem[] {
   }
   return [
     el('div', { class: 'menu-label' }, user.email || user.name),
+    ['API-Schlüssel', () => tokensDialog()],
     ['Abmelden', () => account.logout()],
   ];
+}
+
+interface AccountToken { id: string; name: string; created: number; used: number }
+
+/** Persönliche API-Schlüssel des Kontos anlegen und widerrufen (für MCP & Memos-API). */
+export function tokensDialog() {
+  if (!user) return;
+  const nameIn = el('input', { type: 'text', placeholder: 'Name (z. B. Muse)', maxlength: '60', 'aria-label': 'Name' }) as HTMLInputElement;
+  const createBtn = el('button', { type: 'submit', class: 't boxed' }, 'Erstellen') as HTMLButtonElement;
+  const form = el('form', { class: 'tok-form' }, nameIn, createBtn);
+  const createdBox = el('div', { class: 'tok-created', hidden: '' });
+  const list = el('ul', { class: 'tok-list' });
+  const err = el('p', { class: 'error', role: 'alert' });
+  const mcpUrl = `${location.origin}/mcp`;
+  const copyMcp = el('button', { type: 'button', class: 't' }, 'Kopieren');
+  copyMcp.addEventListener('click', () => navigator.clipboard.writeText(mcpUrl).then(() => toast('Kopiert.'), () => toast('Kopieren ging nicht.')));
+  const endpoint = el('div', { class: 'tok-endpoint' }, el('span', {}, 'MCP'), el('code', {}, mcpUrl), copyMcp);
+  const body = el('div', { class: 'tok-dlg' }, form, err, createdBox, list, endpoint);
+  dialog('API-Schlüssel', body);
+
+  let tokens: AccountToken[] = [];
+  const render = () => {
+    list.replaceChildren();
+    if (!tokens.length) {
+      list.append(el('li', { class: 'tok-empty' }, 'Keine Schlüssel.'));
+      return;
+    }
+    for (const t of tokens) {
+      const meta = `erstellt ${ago(t.created)}${t.used ? ` · zuletzt ${ago(t.used)}` : ' · unbenutzt'}`;
+      const rev = el('button', { type: 'button', class: 't danger' }, 'Widerrufen') as HTMLButtonElement;
+      rev.addEventListener('click', async () => {
+        if (!(await ask('Schlüssel widerrufen?', `„${t.name}“ verliert sofort den Zugriff.`, 'Widerrufen'))) return;
+        rev.disabled = true;
+        const res = await fetch(`/api/me/tokens/${encodeURIComponent(t.id)}`, { method: 'DELETE' }).catch(() => null);
+        if (!res?.ok) { rev.disabled = false; toast('Widerrufen fehlgeschlagen.'); return; }
+        tokens = tokens.filter(x => x.id !== t.id);
+        render();
+        toast('Schlüssel widerrufen.');
+      });
+      list.append(el('li', { class: 'tok-item' },
+        el('div', { class: 'tok-info' }, el('span', { class: 'tok-name' }, t.name), el('span', { class: 'tok-meta' }, meta)),
+        rev,
+      ));
+    }
+  };
+
+  const load = async () => {
+    const res = await fetch('/api/me/tokens', { cache: 'no-store' }).catch(() => null);
+    if (!res?.ok) { err.textContent = 'Schlüssel konnten nicht geladen werden.'; return; }
+    tokens = (await res.json() as { tokens: AccountToken[] }).tokens || [];
+    render();
+  };
+
+  form.addEventListener('submit', async e => {
+    e.preventDefault();
+    err.textContent = '';
+    createBtn.disabled = true;
+    try {
+      const res = await fetch('/api/me/tokens', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name: nameIn.value.trim() }),
+      });
+      const data = await res.json().catch(() => ({})) as { id?: string; name?: string; token?: string; created?: number; error?: string };
+      if (!res.ok || !data.token || !data.id) { err.textContent = data.error || 'Erstellen fehlgeschlagen.'; return; }
+      nameIn.value = '';
+      tokens = [{ id: data.id, name: data.name || 'API-Schlüssel', created: data.created || Date.now(), used: 0 }, ...tokens];
+      render();
+      const input = el('input', { type: 'text', readonly: '', value: data.token, 'aria-label': 'Neuer API-Schlüssel' }) as HTMLInputElement;
+      input.addEventListener('focus', () => input.select());
+      const copy = el('button', { type: 'button', class: 't boxed' }, 'Kopieren');
+      copy.addEventListener('click', () => navigator.clipboard.writeText(data.token!).then(() => toast('Kopiert.'), () => toast('Kopieren ging nicht.')));
+      createdBox.replaceChildren(
+        el('div', { class: 'field-row' },
+          el('label', {}, data.name || 'API-Schlüssel'),
+          el('div', { class: 'field-line' }, input, copy),
+          el('p', { class: 'hint' }, 'Wird nur einmal angezeigt.'),
+        ),
+      );
+      createdBox.hidden = false;
+      input.select();
+    } catch {
+      err.textContent = navigator.onLine ? 'Erstellen fehlgeschlagen.' : 'Offline.';
+    } finally {
+      createBtn.disabled = false;
+    }
+  });
+
+  load();
+  setTimeout(() => nameIn.focus(), 30);
 }
 
 /**

@@ -200,6 +200,11 @@ Ein Cloudflare Worker, ein Durable Object pro Dokument, Bilder in R2.
   `memos.veerka.mp` leitet hierher um. Umzug von Memos: `POST /api/admin/memos`
   (API-Schlüssel) mit `{ "memos": [{ "text", "created" }] }`, beim nächsten
   Öffnen von `/memos` mit dem Admin-Konto landen sie dort.
+  Persönliche API-Schlüssel (Kontomenü → „API-Schlüssel“, Format `mdt_…`,
+  jederzeit widerrufbar) schalten `/api/me/memos`, `/m/<datei>` und die
+  MCP-Werkzeuge `list_memos`, `create_memo`, `edit_memo`, `delete_memo` für
+  das eigene Konto frei (z. B. für Muse oder Skripte). Schlüssel-Verwaltung,
+  Konto-Löschung und „Auf Funk senden“ bleiben dem Browser-Cookie vorbehalten.
 - `md.veerka.mp/admin`: alle Dokumente, Löschen, „Behalten“ (2FA-Code oder
   angemeldet mit dem Google-Konto aus dem Secret `ADMIN_EMAIL`).
 
@@ -294,7 +299,9 @@ Live-Test ohne 2FA-Teil:
 
 Ein MCP-Server für alles: `md.veerka.mp/mcp` (`src/worker/mcp.ts`), Werkzeuge
 immer `create_*`, `get_*`, `edit_*` je Art (`doc`, `plan`, `pack`, `form`),
-dazu `get_form_responses`. `get_doc` liest jeden md-Link. `edit_doc` ersetzt den
+dazu `get_form_responses` sowie für private Memos (mit persönlichem
+Konto-Schlüssel `Authorization: Bearer mdt_…`) `list_memos`, `create_memo`,
+`edit_memo` und `delete_memo`. `get_doc` liest jeden md-Link. `edit_doc` ersetzt den
 ganzen Text oder ändert gezielt (`find`/`replace`, `append`), so bleiben
 gleichzeitige Änderungen anderer erhalten. `plan.veerka.mp/mcp` und
 `forms.veerka.mp/mcp` antworten weiter genauso (alte Einrichtungen).

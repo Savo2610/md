@@ -2,8 +2,8 @@
 // Spam-Schutz beim Anlegen.
 
 import { timingSafeEqual, verifyToken } from './crypto';
-import { currentUser, type User } from './auth';
-import { docStub, type Env } from './env';
+import { bearerUser, currentUser, type User } from './auth';
+import { accountStub, docStub, type Env } from './env';
 import { sameOrigin } from './http';
 
 /**
@@ -51,19 +51,23 @@ export async function isOwner(req: Request, env: Env, id: string): Promise<boole
   return docStub(env, id).checkOwner(req.headers.get('x-owner-key'));
 }
 
-/** Bearbeitungsschlüssel (X-Edit-Key) oder Admin. */
+/** Bearbeitungsschlüssel (X-Edit-Key), Admin oder persönlicher Konto-Schlüssel (wenn das Dokument dort bearbeitbar ist). */
 export async function canEdit(req: Request, env: Env, id: string): Promise<boolean> {
-  if (await isAdmin(req, env)) return true;
-  return docStub(env, id).checkKey(req.headers.get('x-edit-key'));
+  return canEditWith(req, env, id, req.headers.get('x-edit-key'));
 }
 
 /**
  * Bearbeiten mit einem Schlüssel, der nicht aus dem Header kommt (MCP:
- * edit_key bzw. #edit= im Link), oder als Admin (API-Schlüssel als Bearer).
+ * edit_key bzw. #edit= im Link), als Admin (API-Schlüssel als Bearer) oder
+ * über einen persönlichen Konto-Schlüssel (wenn der Schlüssel im Konto liegt).
  */
 export async function canEditWith(req: Request, env: Env, id: string, key: string | null): Promise<boolean> {
   if (await isAdmin(req, env)) return true;
-  return !!key && docStub(env, id).checkKey(key);
+  if (key && await docStub(env, id).checkKey(key)) return true;
+  const user = await bearerUser(req, env);
+  if (!user) return false;
+  const entry = await accountStub(env, user.sub).get(id);
+  return !!entry?.editKey && docStub(env, id).checkKey(entry.editKey);
 }
 
 /** Cloudflare Turnstile. Ohne TURNSTILE_SECRET (lokal) immer bestanden. */

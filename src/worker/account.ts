@@ -11,6 +11,7 @@
 // groß sie sind. Im Text eines Memos stehen sie als /m/<datei>.
 
 import { DurableObject } from 'cloudflare:workers';
+import { timingSafeEqual } from './crypto';
 import type { Env } from './env';
 
 export interface AccountDoc {
@@ -45,11 +46,21 @@ export interface Profile {
   picture: string;
 }
 
+export interface AccountToken {
+  id: string;
+  name: string;
+  created: number;
+  used: number;
+}
+
 const MAX_DOCS = 5000;
 const MAX_TAGS = 20;
 const MAX_TAG_LEN = 30;
 export const MAX_MEMO = 20_000;
 const MAX_MEMOS = 50_000;
+export const MAX_TOKENS = 20;
+export const MAX_TOKEN_NAME = 60;
+export const TOKEN_ID = /^[\w-]{6,32}$/;
 /** Anhänge: höchstens so groß pro Datei bzw. zusammen pro Konto. */
 export const MAX_FILE = 50 * 1024 * 1024;
 const MAX_FILES_TOTAL = 2 * 1024 * 1024 * 1024;
@@ -95,6 +106,10 @@ export class Account extends DurableObject<Env> {
       CREATE INDEX IF NOT EXISTS memos_created ON memos(created);
       CREATE TABLE IF NOT EXISTS memo_files (
         name TEXT PRIMARY KEY, size INTEGER NOT NULL, type TEXT NOT NULL, created INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS tokens (
+        id TEXT PRIMARY KEY, name TEXT NOT NULL, hash TEXT NOT NULL,
+        created INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0
       );
     `);
     // Spalten kamen später dazu (Papierkorb).
@@ -298,8 +313,41 @@ export class Account extends DurableObject<Env> {
     return r.length ? memoRow(r[0]) : null;
   }
 
-  /** Konto löschen: Liste, Memos und Profil weg (die Tabellen bleiben, das Objekt lebt weiter). */
+  // ── Persönliche API-Schlüssel ───────────────────────────────────────────
+
+  listTokens(): AccountToken[] {
+    return this.sql.exec('SELECT id, name, created, used FROM tokens ORDER BY created DESC, id DESC').toArray().map(r => ({
+      id: r.id as string, name: r.name as string, created: r.created as number, used: r.used as number,
+    }));
+  }
+
+  addToken(id: string, name: string, hash: string): AccountToken | null {
+    if ((this.sql.exec('SELECT COUNT(*) AS n FROM tokens').one().n as number) >= MAX_TOKENS) return null;
+    const created = Date.now();
+    this.sql.exec('INSERT INTO tokens (id, name, hash, created, used) VALUES (?, ?, ?, ?, 0)', id, name, hash, created);
+    return { id, name, created, used: 0 };
+  }
+
+  revokeToken(id: string): boolean {
+    const hit = this.sql.exec('SELECT 1 FROM tokens WHERE id = ?', id).toArray();
+    if (!hit.length) return false;
+    this.sql.exec('DELETE FROM tokens WHERE id = ?', id);
+    return true;
+  }
+
+  /** Prüft ID und SHA-256-Hash eines persönlichen Schlüssels; liefert das Profil des Kontos. */
+  verifyToken(id: string, hash: string): Profile | null {
+    const rows = this.sql.exec('SELECT hash, used FROM tokens WHERE id = ?', id).toArray();
+    if (!rows.length || !timingSafeEqual(rows[0].hash as string, hash)) return null;
+    const now = Date.now();
+    if (now - (rows[0].used as number) > 60_000) this.sql.exec('UPDATE tokens SET used = ? WHERE id = ?', now, id);
+    const prof = Object.fromEntries(this.sql.exec('SELECT k, v FROM profile').toArray().map(r => [r.k as string, r.v as string]));
+    return { sub: prof.sub || '', email: prof.email || '', name: prof.name || '', picture: prof.picture || '' };
+  }
+
+  /** Konto löschen: Liste, Memos, Schlüssel und Profil weg (die Tabellen bleiben, das Objekt lebt weiter). */
   destroy() {
+    this.sql.exec('DELETE FROM tokens');
     this.sql.exec('DELETE FROM memos');
     this.sql.exec('DELETE FROM memo_files');
     this.sql.exec('DELETE FROM docs');

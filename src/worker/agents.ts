@@ -46,6 +46,7 @@ One server for everything: \`${origin}/mcp\` (Streamable HTTP, no auth).
 - Shift plans: \`create_plan\`, \`get_plan\`, \`edit_plan\`
 - Packing lists: \`create_pack\`, \`get_pack\`, \`edit_pack\`
 - Forms: \`create_form\`, \`get_form\`, \`edit_form\`, \`get_form_responses\`
+- Private memos (requires personal account token \`Authorization: Bearer mdt_…\`): \`list_memos\`, \`create_memo\`, \`edit_memo\`, \`delete_memo\`
 
 Every \`create_*\` returns \`url\` (to share) and \`editUrl\` (give this one to your user). Editing needs the edit key: pass the edit link as the id, or the key as \`edit_key\`. Everything below works without MCP, too.
 
@@ -184,6 +185,14 @@ curl -s ${origin}/api/forms -H "Content-Type: application/json" -d '{
 \`\`\`
 
 Question types: \`text\`, \`long\`, \`choice\`, \`multi\`, \`select\`, \`scale\` (\`min\` 0 or 1, \`max\` up to 10, \`lo\`/\`hi\` labels), \`rating\` (\`max\` stars), \`grid\` (\`rows\`, \`cols\`), \`date\`, \`time\`, \`number\`, \`email\`, \`section\` (heading, no answer). Optional: \`note\`, \`required\`, \`other\` (choice/multi). The response has \`url\` (to answer), \`editUrl\` (reply with this one) and \`editKey\`. Read the questions with \`GET ${origin}/api/forms/<id>\`, change them with \`PATCH ${origin}/api/forms/<id>\` (header \`X-Edit-Key\`, \`{"ops": [...]}\` with \`set_form\`, \`add_question\`, \`update_question\`, \`move_question\`, \`remove_question\`, fields as in the MCP tool \`edit_form\`), the answers with \`GET ${origin}/api/forms/<id>/responses\` (header \`X-Edit-Key\`).
+
+## Memos (private, personal account token)
+
+Signed-in users can create a personal account token (\`mdt_…\`) in the account menu on \`${origin}/memos\` → "API-Schlüssel". Pass it as \`Authorization: Bearer mdt_…\` to MCP (\`list_memos\`, \`create_memo\`, \`edit_memo\`, \`delete_memo\`) or the REST API:
+
+- \`GET ${origin}/api/me/memos\` (optional \`?q=\`, \`?tag=\`, \`?limit=\`, \`?offset=\`)
+- \`POST ${origin}/api/me/memos\` with \`{"text": "…"}\`
+- \`GET ${origin}/api/me/memos/<id>\`, \`PUT ${origin}/api/me/memos/<id>\` (\`{"text": "…"}\`), \`DELETE ${origin}/api/me/memos/<id>\`
 
 ## Markdown
 
